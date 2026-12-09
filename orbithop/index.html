@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="fonts/fonts.css">
 <script src="ink-config.js"></script>
 <script src="native.js"></script>
-<meta name="game-build" content="2026-12-09T22:08:13Z">
+<meta name="game-build" content="2026-12-09T23:52:57Z">
 <title>Orbit Hop</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
@@ -160,7 +160,9 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
  *               The app sets window.INK_APP (ink-config.js, made from the app's ads.json) before the game loads.
  *   crazygames  the CrazyGames build (window.INK_PORTAL = 'crazygames', with their SDK). Their ads, no shop link, no purchases.
  *   poki        the Poki build (window.INK_PORTAL = 'poki', with their SDK). Same rules.
- *   web         games.inksparkstudio.com and anywhere else: no ads, no purchases, just the shop link.
+ *   web         games.inksparkstudio.com and anywhere else: the shop link, and once the site's ink-config.js sets
+ *               window.INK_WEB.adsenseClient, Google AdSense game ads (reward videos + a short ad between runs)
+ *               and the supporter-pass code from the InkSpark shop that turns them off.
  * Every call is safe in every place: whatever isn't available simply resolves false or does nothing,
  * so an older app without the ad plugins, or a browser, keeps working exactly as before.
  */
@@ -169,6 +171,8 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   var Cap = window.Capacitor;
   var native = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
   var APP = window.INK_APP || {};
+  var WEB = window.INK_WEB || {};   // web only (games.inksparkstudio.com): set by the site's ink-config.js
+  var SUP_KEY = 'inkspark-supporter';
   var portal = String(window.INK_PORTAL || '');
   var mode = native ? 'app' : (portal === 'crazygames' || portal === 'poki') ? portal : 'web';
   var SHOP = 'https://inksparkstudio.com/';
@@ -189,7 +193,10 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     adFree: false, adsReady: false, adLoaded: false, loading: false,
     privacyRequired: false, price: '', canBuy: false, sdk: null, busy: false
   };
-  try { st.adFree = mode === 'app' && localStorage.getItem(AF_KEY) === '1'; } catch (e) {}
+  try {
+    if (mode === 'app') st.adFree = localStorage.getItem(AF_KEY) === '1';
+    if (mode === 'web') st.adFree = !!WEB.adsenseClient && localStorage.getItem(SUP_KEY) === '1';
+  } catch (e) {}
   function changed() { listeners.forEach(function (f) { try { f(api.state()); } catch (e) {} }); }
   function setAdFree(v) {
     st.adFree = !!v;
@@ -318,6 +325,73 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     });
   }
 
+  /* ---------- Web: Google AdSense game ads (H5 Ad Placement API) ---------- */
+  // Only on the web, and only once INK_WEB.adsenseClient is set. INK_WEB.test shows Google's test ads.
+  var adBreak = null, webPending = null;
+  function startWebAds() {
+    if (mode !== 'web' || !WEB.adsenseClient) return;
+    try {
+      var s = document.createElement('script');
+      s.async = true; s.crossOrigin = 'anonymous';
+      s.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=' + encodeURIComponent(WEB.adsenseClient);
+      if (WEB.test) s.setAttribute('data-adbreak-test', 'on');
+      s.setAttribute('data-ad-frequency-hint', WEB.frequency || '120s');
+      (document.head || document.documentElement).appendChild(s);
+      window.adsbygoogle = window.adsbygoogle || [];
+      adBreak = function (o) { window.adsbygoogle.push(o); };
+      adBreak({ preloadAdBreaks: 'on', sound: 'on', onReady: function () { st.webReady = true; changed(); } });  // this is adConfig
+    } catch (e) { adBreak = null; }
+  }
+  // Ask Google whether a reward video is available now; the button shows only if it is.
+  function prepareWebReward() {
+    if (!adBreak || !st.webReady || st.adFree || st.webRewardFn || st.webAsking) return;
+    st.webAsking = true;
+    adBreak({ type: 'reward', name: 'extra-coins',
+      beforeAd: function () { api.onAdStart && api.onAdStart(); },
+      afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+      beforeReward: function (showAdFn) { st.webRewardFn = showAdFn; changed(); },
+      adDismissed: function () { if (webPending) { webPending(false); webPending = null; } },
+      adViewed: function () { if (webPending) { webPending(true); webPending = null; } },
+      adBreakDone: function () { st.webAsking = false; st.webRewardFn = null; if (webPending) { webPending(false); webPending = null; } changed(); }
+    });
+  }
+  function webReward() {
+    var fn = st.webRewardFn;
+    if (!fn) return Promise.resolve(false);
+    st.webRewardFn = null;
+    return new Promise(function (res) { webPending = res; try { fn(); } catch (e) { webPending = null; res(false); } });
+  }
+  function webBreak() {
+    if (!adBreak || !st.webReady || st.adFree || st.busy) return Promise.resolve();
+    // An unclaimed reward offer is dropped: the player chose to play on instead.
+    st.webRewardFn = null; st.webAsking = false;
+    return new Promise(function (res) {
+      var done = false, started = false;
+      function fin() { if (!done) { done = true; res(); } }
+      adBreak({ type: 'next', name: 'between-runs',
+        beforeAd: function () { started = true; api.onAdStart && api.onAdStart(); },
+        afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+        adBreakDone: fin });
+      setTimeout(function () { if (!started) fin(); }, 1500);  // never hold the player up if no ad comes
+    });
+  }
+  // The $1.99 supporter pass from the InkSpark shop: a code turns off web ads in every game on this site.
+  function sha256hex(text) {
+    if (!(window.crypto && crypto.subtle && window.TextEncoder)) return Promise.resolve('');
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (b) {
+      return Array.prototype.map.call(new Uint8Array(b), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    });
+  }
+  function redeem(code) {
+    var c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!c) return Promise.resolve(false);
+    return sha256hex('inkspark:' + c).then(function (h) {
+      var ok = !!h && (WEB.supporterHashes || []).indexOf(h.slice(0, 20)) >= 0;
+      if (ok) { try { localStorage.setItem(SUP_KEY, '1'); } catch (e) {} st.adFree = true; st.webRewardFn = null; changed(); }
+      return ok;
+    });
+  }
+
   /* ---------- Look ---------- */
   var css = '' +
     '.ink-bar{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px;pointer-events:auto}' +
@@ -377,6 +451,18 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
         r.addEventListener('click', function () { restore().then(function (own) { toastMsg(own ? 'Ad-free pass restored.' : 'No Ad-free pass found on this Google account.'); }); });
         bar.appendChild(r);
       }
+      if (mode === 'web' && WEB.adsenseClient && !st.adFree && (WEB.supporterHashes || []).length) {
+        if (WEB.supporterUrl) {
+          var g = document.createElement('a'); g.className = 'ink-pill'; g.href = WEB.supporterUrl; g.target = '_blank'; g.rel = 'noopener';
+          g.textContent = 'No ads: supporter pass'; bar.appendChild(g);
+        }
+        var c = document.createElement('button'); c.type = 'button'; c.className = 'ink-pill'; c.textContent = 'I have a code';
+        c.addEventListener('click', function () {
+          var code = window.prompt('Enter your InkSpark supporter code');
+          if (code) redeem(code).then(function (ok) { toastMsg(ok ? 'Supporter pass on. No more ads here. Thank you!' : 'That code didn\'t work. Check it and try again.'); });
+        });
+        bar.appendChild(c);
+      }
       if (mode === 'app' && st.privacyRequired && AdMob) {
         var p = document.createElement('button'); p.type = 'button'; p.className = 'ink-pill'; p.textContent = 'Privacy choices';
         p.addEventListener('click', function () { AdMob.showPrivacyOptionsForm().catch(function () {}); });
@@ -401,7 +487,7 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
       btn.innerHTML = st.adFree ? 'Double it: +' + amount + ' ' + unit
         : '<span class="ink-play"></span>Watch a video: +' + amount + ' ' + unit;
     }
-    function sync() { if (!used) { btn.hidden = !(amount > 0 && api.canReward()); label(); } }
+    function sync() { if (!used) { if (mode === 'web' && !st.busy) prepareWebReward(); btn.hidden = !(amount > 0 && api.canReward()); label(); } }
     btn.onclick = function () {
       if (used || st.busy) return;
       st.busy = true; btn.disabled = true;
@@ -430,24 +516,28 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     version: 1,
     mode: mode,
     init: function (o) { for (var k in o) cfg[k] = o[k]; return api; },
-    state: function () { return { mode: mode, adFree: st.adFree, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
+    state: function () { return { mode: mode, adFree: st.adFree, webReady: !!st.webReady, webReward: !!st.webRewardFn, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
     onChange: function (f) { listeners.push(f); },
     /* true when a reward can be given now (ad-free pass, a ready ad network, or a portal SDK). */
     canReward: function () {
       if (mode === 'app') return st.adFree || (!!AdMob && st.adsReady);
       if (mode === 'crazygames' || mode === 'poki') return st.adsReady;
+      if (mode === 'web') return st.adFree || !!st.webRewardFn;
       return false;
     },
     reward: function () {
       if (mode === 'app') return st.adFree ? Promise.resolve(true) : appReward();
       if (mode === 'crazygames' || mode === 'poki') return portalAd('rewarded').then(function (ok) { if (ok) watchedReward = true; return ok; });
+      if (mode === 'web') return st.adFree ? Promise.resolve(true) : webReward().then(function (ok) { if (ok) watchedReward = true; return ok; });
       return Promise.resolve(false);
     },
-    /* Call between runs ("play again"). Portals may show an ad here (they decide how often); the app and web never do. */
+    /* Call between runs ("play again"). Portals and the website (once AdSense is on) may show an ad here; Google and the
+       portals decide how often. The app never does, and supporters never see one. */
     breakTime: function () {
       // A portal never gets a break ad right after the player chose a reward video on the same screen.
       if (watchedReward) { watchedReward = false; return Promise.resolve(); }
       if (mode === 'crazygames' || mode === 'poki') return portalAd('break').then(function () {});
+      if (mode === 'web') return webBreak();
       return Promise.resolve();
     },
     gameplayStart: function () { watchedReward = false; gameplay(true); },
@@ -458,6 +548,7 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
         try { if (mode === 'poki') PokiSDK.gameLoadingFinished(); if (mode === 'crazygames') CrazyGames.SDK.game.loadingStop(); } catch (e) {}
       });
     },
+    redeem: redeem,
     shopLinks: function () { return mode === 'app' || mode === 'web'; },
     shopUrl: shopUrl,
     openShop: openShop,
@@ -472,7 +563,8 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   window.InkMoney = api;
 
   if (mode === 'app') { startAds(); startBilling(); }
-  else if (mode !== 'web') startPortal();
+  else if (mode === 'web') startWebAds();
+  else startPortal();
 })();
 
 </script>
@@ -631,33 +723,95 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   function reset() {
     g = { t: 0, ang: -Math.PI / 2, ring: 1, rad: 1, radNow: R.outer(), score: 0, starsRun: 0, rocks: [], gems: [], powers: [], parts: [], pops: [], trail: [],
       spawnT: .9, gemT: 1.6, pwT: 7, shake: 0, hopPulse: 0, lastHop: -9, combo: 0, comboT: 0, shield: 0, magnet: 0, slow: 0, invuln: 0,
-      world: 0, worldFrom: 0, worldT: 1, nextMilestone: 25 };
+      world: 0, worldFrom: 0, worldT: 1, nextMilestone: 25,
+      // orbit direction (REVERSE flips it), late hazards, big events, style multiplier, banners
+      dir: 1, gates: [], banners: [], flash: 0, flashCol: '255,255,255', hitstop: 0, mult: 1, styleN: 0, styleT: 0,
+      ev: null, evNext: { kind: 'shower', at: 26 }, evN: 0, boss: null, gateNext: 0, bestCalled: false, revived: false, committed: 0, deathBy: '' };
   }
   const speed = () => Math.min(P.w0 + g.t * P.ramp, P.top);
-  const spawnGap = () => Math.max(P.gapMin, P.gap0 - g.t * P.gapRamp);
-  const danger = () => clamp(P.d0 + g.t / P.dT, 0, P.dCap);
+  // long runs keep getting harder (not in Chill): meteors come up to 18% faster from 90 s, and danger climbs past its cap from 2 to 4 minutes
+  const late = (from, span) => P.dCap >= .9 ? clamp((g.t - from) / span, 0, 1) : 0;
+  const spawnGap = () => Math.max(P.gapMin, P.gap0 - g.t * P.gapRamp) * (1 - late(90, 120) * .18);
+  const danger = () => clamp(P.d0 + g.t / P.dT, 0, P.dCap) + late(120, 120) * .25;
 
+  // a meteor "occupies" its ring; a ring-switcher occupies both until it has switched
+  const occupies = (r, ring) => (r.sw && !r.swDone) || r.ring === ring;
   function spawnRock() {
-    const sp = speed(), d = danger();
-    const mover = d > .25 && Math.random() < (d - .2) * .45;
+    const sp = speed(), d = danger(), storm = !!g.ev && g.ev.kind === 'storm' && g.ev.phase === 'on';
+    const mover = d > .25 && Math.random() < (d - .2) * .45 + (storm ? .2 : 0);
+    const switcher = !mover && g.t > 50 && d >= .55 && Math.random() < (d - .45) * .35; // late: purple meteors that jump rings
     for (let tries = 0; tries < 8; tries++) {
-      const rel = 1.9 + Math.random() * .7, ring = Math.random() < .5 ? 0 : 1, a = g.ang + rel;
-      const av = mover ? -rand(.35, .7) : 0;                       // moving meteors fly toward you
-      const close = sp - av;                                        // how fast it approaches
-      const minGap = close * .42 + .35 + (mover ? .5 : 0);
-      const blocked = g.rocks.some(r => r.ring !== ring && Math.abs(wrap(r.a - a)) < minGap + (r.av ? .5 : 0));
-      const crowded = g.rocks.some(r => r.ring === ring && Math.abs(wrap(r.a - a)) < .3);
-      if (blocked || crowded) continue;
-      g.rocks.push({ a, ring, av, age: 0, spin: Math.random() * TAU, vs: (Math.random() - .5) * 3, passed: false, shape: Array.from({ length: 9 }, () => .78 + Math.random() * .32) });
+      const rel = switcher ? 2.75 + Math.random() * .25 : 1.9 + Math.random() * .7, ring = Math.random() < .5 ? 0 : 1, a = g.ang + rel * g.dir;
+      const av = mover ? -rand(.35, .7) * g.dir : 0;                // moving meteors fly toward you
+      const close = sp + Math.abs(av);                              // how fast it approaches
+      const minGap = close * .42 + .35 + (mover ? .5 : 0) + (switcher ? .45 : 0);
+      const blocked = g.rocks.some(r => (switcher || occupies(r, 1 - ring)) && Math.abs(wrap(r.a - a)) < minGap + (r.av ? .5 : 0) + (r.sw && !r.swDone ? .45 : 0));
+      const crowded = g.rocks.some(r => occupies(r, ring) && Math.abs(wrap(r.a - a)) < .3);
+      if (blocked || crowded || g.gates.some(gt => Math.abs(wrap(gt.a - a)) < minGap + .3)) continue; // gates get the same spacing as an opposite-ring meteor
+      const rock = { a, ring, av, age: 0, spin: Math.random() * TAU, vs: (Math.random() - .5) * 3, passed: false, shape: Array.from({ length: 9 }, () => .78 + Math.random() * .32) };
+      if (switcher) rock.sw = { from: ring, to: 1 - ring, t: g.t + Math.max(.45, (rel - 1.45) / sp) };
+      g.rocks.push(rock);
       return;
     }
   }
-  function spawnGem() {
-    const n = Math.random() < .3 ? 3 : 1, ring = Math.random() < .5 ? 0 : 1, base = g.ang + 2 + Math.random() * .7;
-    for (let i = 0; i < n; i++) { const a = base + i * .22; if (g.rocks.some(r => r.ring === ring && Math.abs(wrap(r.a - a)) < .35)) return; g.gems.push({ a, ring, age: 0 }); }
+  const rockRad = (r, t) => {
+    if (!r.sw || r.swDone) return ringR(r.ring);
+    const k = clamp((t - r.sw.t) / .25, 0, 1), f = r.sw.from + (r.sw.to - r.sw.from) * k;
+    return R.inner() + (R.outer() - R.inner()) * f;
+  };
+  // late: light gates across the rings. The beam sits on one ring, switches off briefly, then sits on the other.
+  const GATE_OFF = .3;
+  function gateRing(gt, t) {
+    if (t < gt.t0) return -1;
+    const cyc = gt.P + GATE_OFF, k = (t - gt.t0) / cyc, i = Math.floor(k);
+    return (k - i) * cyc > gt.P ? -1 : (gt.ring0 + i) % 2;
+  }
+  function spawnGate() {
+    const a = g.ang + g.dir * 2.6, minGap = speed() * .42 + .35 + .3; // same spacing rule as meteors on opposite rings, plus a margin
+    if (g.gates.length || g.rocks.some(r => Math.abs(wrap(r.a - a)) < minGap + (r.av ? .5 : 0) + (r.sw && !r.swDone ? .45 : 0))) return false;
+    g.gates.push({ a, t0: g.t, P: rand(1.6, 2.1) * (mode === 'chill' ? 1.2 : 1), ring0: Math.random() < .5 ? 0 : 1, passed: false });
+    return true;
+  }
+  function gateHit(pa, rad, t) {
+    for (const gt of g.gates) {
+      const cov = gateRing(gt, t);
+      if (cov < 0 || Math.abs(rad - ringR(cov)) > (R.outer() - R.inner()) * .38) continue;
+      if (Math.abs(wrap(pa - gt.a)) * rad < R.player() * .9 + S * .012) return true;
+    }
+    return false;
+  }
+  // the Devourer: a space serpent that sweeps one ring toward you, pass after pass
+  const SEG = 9, SEG_SP = .1, TAIL_GAP = .8;
+  const serpentHead = (ps, t) => ps.a0 + ps.av * (t - ps.t0);
+  // [ring, head angle] of each serpent in a pass: from the 4th pass a twin often follows on the other ring
+  // (the twin starts more than half a lap back, so it only exists once it comes within 2.9 rad ahead of you: it emerges like a new arrival)
+  const serpents = (ps, h, pa) => ps.twin && (h + ps.d * ps.twin - pa) * ps.d < 2.9 ? [[ps.ring, h], [1 - ps.ring, h + ps.d * ps.twin]] : [[ps.ring, h]];
+  function serpentHit(pa, rad, t) {
+    const ps = g.boss && g.boss.pass;
+    if (!ps || !ps.active || t < ps.t0) return false;
+    for (const [ring, h] of serpents(ps, serpentHead(ps, t), pa)) {
+      if (Math.abs(rad - ringR(ring)) > (R.outer() - R.inner()) * .38) continue;
+      const rr = ringR(ring);
+      for (let k = 0; k < SEG; k++) if (Math.abs(wrap(pa - (h + ps.d * k * SEG_SP))) * rr < R.player() * .9 + R.rock() * (1.15 - k * .05) * .8) return true;
+    }
+    return false;
+  }
+  // For the test bot: would the player, sitting on `ring` at angle pa, tauReal seconds from now, hit a ring-switcher, a gate or the Devourer?
+  function hitAt(pa, ring, tauReal) {
+    const t = g.t + tauReal * (g.slow > 0 ? .55 : 1), rad = ringR(ring), [px, py] = polar(pa, rad);
+    for (const r of g.rocks) {
+      if (!r.sw || r.age + (t - g.t) < .45) continue;
+      const [rx, ry] = polar(r.a + r.av * (t - g.t), rockRad(r, t));
+      if (Math.hypot(px - rx, py - ry) < R.player() * .9 + R.rock() * .8) return true;
+    }
+    return gateHit(pa, rad, t) || serpentHit(pa, rad, t);
+  }
+  function spawnGem(shower) {
+    const n = shower || Math.random() < .3 ? 3 : 1, ring = Math.random() < .5 ? 0 : 1, base = g.ang + (2 + Math.random() * .7) * g.dir;
+    for (let i = 0; i < n; i++) { const a = base + i * .22 * g.dir; if (g.rocks.some(r => r.ring === ring && Math.abs(wrap(r.a - a)) < .35)) return; g.gems.push({ a, ring, age: 0, pts: !!shower }); }
   }
   function spawnPower() {
-    const ring = Math.random() < .5 ? 0 : 1, a = g.ang + 2.2 + Math.random() * .5;
+    const ring = Math.random() < .5 ? 0 : 1, a = g.ang + (2.2 + Math.random() * .5) * g.dir;
     if (g.rocks.some(r => r.ring === ring && Math.abs(wrap(r.a - a)) < .4)) return;
     g.powers.push({ a, ring, age: 0, kind: ['shield', 'magnet', 'slow'][Math.floor(Math.random() * 3)] });
   }
@@ -667,10 +821,127 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   }
   function pop(x, y, text, color = '#f4efff', size = 22) { g.pops.push({ x, y, text, color, size, life: 1 }); }
 
+  // ---------- big events, style, banners ----------
+  const EVENTS = {
+    shower:  { dur: 7,  warn: 1.6, title: 'STAR SHOWER!',  sub: 'Sparkling stars on both rings!',        col: '#ffd23f', rgb: '255,210,63' },
+    storm:   { dur: 9,  warn: 2.2, title: 'METEOR STORM!', sub: 'Twice the meteors. Stay sharp!',        col: '#ff6b4a', rgb: '255,107,74' },
+    boss:    { dur: 32, warn: 2.6, title: 'THE DEVOURER!', sub: 'Hop off its ring. Grab its tail star!', col: '#c08bff', rgb: '192,139,255' },
+    reverse: { dur: 2,  warn: 3,   title: 'REVERSE!',      sub: 'Your orbit flips. Meteors turn to stars!', col: '#7df0ff', rgb: '125,240,255' },
+  };
+  const EVENT_ORDER = ['shower', 'storm', 'boss', 'reverse'];
+  function banner(text, sub, col, size = 1) {
+    if (size >= 1) g.banners = g.banners.filter(b => b.size < 1);
+    else if (g.banners.filter(b => b.size < 1).length >= 2) g.banners.splice(g.banners.findIndex(b => b.size < 1), 1);
+    g.banners.push({ text, sub: sub || '', col: col || '#f4efff', size, life: size >= 1 ? 2.4 : 1.3, age: 0 });
+  }
+  function flashOn(c, amt) { g.flashCol = c; g.flash = Math.max(g.flash, amt); }
+  function shakeOn(n) { if (!reduceMotion) g.shake = Math.max(g.shake, n); }
+  // Style: close calls, threaded gates, dodged switchers, tail strikes and star combos build a multiplier (up to x5).
+  function stylish(pts, text, x, y, col) {
+    g.styleN++; g.styleT = 5;
+    if (g.styleN >= g.mult * 3 && g.mult < 5) {
+      g.mult++; g.styleN = 0;
+      banner('x' + g.mult + ' STYLE!', g.mult >= 5 ? 'Maxed out!' : '', '#ff8fd0', .7); flashOn('255,143,208', .22);
+      beep(520 + g.mult * 90, .08, 'square', .06); beep(780 + g.mult * 90, .12, 'square', .06, 0, .07);
+    }
+    const got = pts * g.mult; setScore(g.score + got);
+    pop(x, y, text + ' +' + got, col || '#f4efff', 20 + Math.min(g.mult, 5) * 1.5);
+    return got;
+  }
+  function celebrate(n) {
+    const big = n % 100 === 0, cols = ['#ffd23f', '#ff8fd0', '#7df0ff', '#b9f27a', '#f4efff'], count = big ? 28 : 14;
+    banner(n + '!', big ? 'UNSTOPPABLE!' : ['Nice!', 'Keep going!', 'Stellar!', 'On a roll!'][(n / 25) % 4], '#ffd23f', big ? 1.25 : 1);
+    flashOn('255,210,63', big ? .45 : .28); shakeOn(big ? 8 : 4); g.hopPulse = 1;
+    for (let i = 0; i < (reduceMotion ? count / 3 : count); i++) { const a = i / count * TAU, v = rand(140, 280), [x, y] = polar(a, R.planet() * 1.2); g.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1.2, color: cols[i % cols.length], r: rand(2, 4.5) }); }
+    (big ? [523, 659, 784, 1047, 1319] : [660, 880, 990]).forEach((f, i) => beep(f, .14, 'triangle', .08, 0, i * .08));
+    buzz(big ? [20, 40, 20] : 15);
+  }
+  function eventTick() {
+    if (!g.ev) {
+      const nx = g.evNext, E = EVENTS[nx.kind];
+      if (g.t < nx.at - E.warn) return;
+      g.ev = { kind: nx.kind, at: nx.at, phase: 'warn', got: 0, count: 4 }; g.evNext = null;
+      banner(E.title, E.sub, E.col); flashOn(E.rgb, .35); shakeOn(5);
+      beep(330, .18, 'square', .06); beep(440, .18, 'square', .06, 0, .22); beep(330, .18, 'square', .06, 0, .44);
+      if (nx.kind === 'boss') g.boss = { passes: 0, hits: 0, pass: null, nextWarn: nx.at + .4, gone: 0, hurt: 0, done: false, defeated: false };
+      return;
+    }
+    const ev = g.ev, E = EVENTS[ev.kind];
+    if (ev.phase === 'warn') {
+      if (ev.kind === 'reverse') { const c = Math.ceil(ev.at - g.t); if (c < ev.count && c > 0) { ev.count = c; banner(String(c), '', '#7df0ff', .9); beep(600, .08, 'square', .05); } }
+      if (g.t >= ev.at) { ev.phase = 'on'; if (ev.kind === 'reverse') flipOrbit(); }
+      return;
+    }
+    if (ev.kind === 'boss' && g.boss) { bossTick(); if (g.boss.done || g.t >= ev.at + E.dur) endEvent(g.boss.defeated); return; }
+    if (g.t >= ev.at + E.dur) endEvent(false);
+  }
+  function bossTick() {
+    const b = g.boss;
+    if (!b.pass) {
+      if (g.t < b.nextWarn) return;
+      // the first pass comes on your ring (you have to hop); after that, either ring
+      b.pass = { ring: b.passes === 0 ? g.ring : (Math.random() < .5 ? 0 : 1), t0: g.t + Math.max(.8, 1.1 - b.passes * .06), a0: 0, av: 0, d: g.dir, active: false, tail: false, wantTwin: b.passes >= 3 && Math.random() < .6 }; // warnings get shorter each pass
+      beep(160, .35, 'sawtooth', .06, 120);
+      return;
+    }
+    const ps = b.pass;
+    if (!ps.active) {
+      if (g.t < ps.t0) return;
+      ps.active = true; ps.t0 = g.t; ps.d = g.dir; ps.a0 = g.ang + g.dir * 2.7;
+      ps.av = -g.dir * (.75 + b.passes * .1) * Math.sqrt(P.top / 3.4); // and each pass is faster
+      // the twin trails with the same spacing as two meteors on opposite rings (plus a margin), so there is time to hop back
+      if (ps.wantTwin) ps.twin = SEG * SEG_SP + (speed() + Math.abs(ps.av)) * .42 + .65;
+      shakeOn(4); beep(110, .4, 'sawtooth', .08, -40);
+      return;
+    }
+    const h = serpentHead(ps, g.t), tailA = h + ps.d * (SEG * SEG_SP + TAIL_GAP);
+    if (!ps.tail) {
+      const [tx, ty] = polar(tailA, ringR(ps.ring)), [px, py] = polar(g.ang, g.radNow);
+      if (Math.hypot(px - tx, py - ty) < R.player() + R.star() * 1.5) {
+        ps.tail = true; b.hits++; b.hurt = 1;
+        stylish(6, 'TAIL STRIKE!', tx, ty - 26, '#ffd23f'); burst(tx, ty, '#ffd23f', 24, 220); burst(tx, ty, '#c08bff', 16, 180);
+        shakeOn(7); flashOn('192,139,255', .35); banner('HIT ' + b.hits + ' / 3', b.hits < 3 ? 'The Devourer is hurt!' : '', '#c08bff', .8);
+        beep(700, .1, 'square', .07); beep(1050, .16, 'square', .07, 0, .09); buzz(20);
+      }
+    }
+    const endA = h + ps.d * Math.max(SEG * SEG_SP + TAIL_GAP, (ps.twin || 0) + SEG * SEG_SP);
+    if ((endA - g.ang) * g.dir < -.3) { // the whole pass has gone past you (unwrapped: a pass can be longer than half a lap)
+      b.passes++; b.pass = null; b.nextWarn = g.t + .7;
+      setScore(g.score + 3); const [px, py] = polar(g.ang, g.radNow); pop(px, py - 30, 'Dodged! +3', '#c08bff', 22);
+      if (b.hits >= 3) { b.done = true; b.defeated = true; } else if (b.passes >= 7) b.done = true;
+    }
+  }
+  function endEvent(won) {
+    const ev = g.ev;
+    if (ev.kind === 'boss') {
+      const bonus = won ? 40 : 15; setScore(g.score + bonus);
+      if (g.boss) { g.boss.gone = .01; g.boss.pass = null; g.boss.defeated = won; }
+      banner(won ? 'DEVOURER DEFEATED!' : 'THE DEVOURER RETREATS', '+' + bonus + ' points', won ? '#b9f27a' : '#c08bff');
+      if (won) {
+        flashOn('255,255,255', .7); shakeOn(12); buzz([30, 30, 60]);
+        for (let i = 0; i < 5; i++) burst(cx + Math.cos(i * 1.26) * R.outer(), cy + Math.sin(i * 1.26) * R.outer(), ['#c08bff', '#ffd23f', '#f4efff', '#b9f27a', '#7df0ff'][i], 20, 260);
+        [523, 659, 784, 1047].forEach((f, i) => beep(f, i === 3 ? .3 : .12, 'triangle', .1, 0, i * .12));
+      }
+      g.spawnT = Math.max(g.spawnT, 1);
+    } else if (ev.kind === 'shower') banner('SHOWER OVER', ev.got ? ev.got + ' sparks grabbed' : '', '#ffd23f', .8);
+    else if (ev.kind === 'storm') { setScore(g.score + 10); banner('SURVIVED!', '+10 points', '#b9f27a'); beep(660, .1, 'triangle', .08); beep(990, .16, 'triangle', .08, 0, .1); }
+    g.ev = null; g.evN++;
+    g.evNext = { kind: EVENT_ORDER[g.evN % EVENT_ORDER.length], at: g.t + (g.t > 150 ? rand(14, 19) : rand(16, 22)) };
+  }
+  // REVERSE: every meteor turns into a star, then the orbit runs the other way
+  function flipOrbit() {
+    for (const r of g.rocks) { const [x, y] = polar(r.a, rockRad(r, g.t)); burst(x, y, '#7df0ff', 8, 140); g.gems.push({ a: r.a, ring: r.swDone || !r.sw ? r.ring : r.sw.to, age: .3, pts: true }); }
+    g.rocks = []; g.gates = [];
+    g.dir = -g.dir; g.spawnT = Math.max(g.spawnT, 1); g.gemT = Math.min(g.gemT, .5);
+    banner('REVERSED!', 'Meteors turned into stars!', '#7df0ff'); flashOn('125,240,255', .6); shakeOn(8); buzz([20, 30, 20]);
+    beep(880, .1, 'triangle', .1, -400); beep(440, .2, 'triangle', .1, 400, .1);
+  }
+
   // ---------- UI ----------
   const ui = { score: $('score'), bestMini: $('bestMini'), powers: $('powers'), walletCount: $('walletCount'), menu: $('menu'), shop: $('shop'), over: $('over'),
     finalScore: $('finalScore'), finalBest: $('finalBest'), finalStars: $('finalStars'), newBest: $('newBest'), tip: $('tip'), sound: $('sound'), toast: $('toast'), modeNote: $('modeNote'), autoLvl: $('autoLvl') };
-  const TIPS = ['Hop early, not at the last second.', 'Red streaks are moving meteors. They come at you fast.', 'A shield saves you from one crash.', 'Slow-mo makes everything easier for a few seconds.', 'Grab stars quickly in a row for a combo.', 'Hop right past a meteor for a Close! bonus.', 'Spend stars on shapes and trails in Customize.'];
+  const TIPS = ['Hop early, not at the last second.', 'Red streaks are moving meteors. They come at you fast.', 'A shield saves you from one crash.', 'Slow-mo makes everything easier for a few seconds.', 'Grab stars quickly in a row for a combo.', 'Hop right past a meteor for a Close! bonus.', 'Spend stars on shapes and trails in Customize.',
+    'Purple meteors jump to the other ring. Follow the dotted line.', 'Light gates switch rings. Cross where the beam is not.', 'When the Devourer comes, hop off its ring. Then hop back for its tail star!', 'REVERSE flips your orbit, and every meteor becomes a star.', 'Close calls and threaded gates build your Style multiplier.'];
   function paintSound() { ui.sound.textContent = soundOn ? 'SND' : 'OFF'; ui.sound.setAttribute('aria-label', soundOn ? 'Turn sound off' : 'Turn sound on'); ui.sound.style.opacity = soundOn ? 1 : .55; }
   function paintWallet() { ui.walletCount.textContent = state === 'play' ? g.starsRun : wallet; }
   function paintModes() {
@@ -740,21 +1011,22 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     if (state !== 'play') return;
     g.ring = 1 - g.ring; g.hopPulse = 1; g.lastHop = g.t;
     beep(g.ring ? 520 : 390, .09, 'triangle', .1, g.ring ? 160 : -100); buzz(8);
+    const [hx, hy] = polar(g.ang, ringR(g.ring)); burst(hx, hy, colorOf(skin.color).g, 5, 90); // a little puff where you land
   }
   let overAt = 0;
-  function crash() {
+  function crash(how) {
     if (g.invuln > 0) return;
     const [px, py] = polar(g.ang, g.radNow);
-    if (g.shield) { g.shield = 0; g.invuln = 1; burst(px, py, '#78d2ff', 24, 220); pop(px, py - 30, 'Saved!', '#78d2ff', 26); beep(300, .2, 'triangle', .1, 400); buzz(20); return; }
-    state = 'over'; overAt = performance.now();
+    if (g.shield) { g.shield = 0; g.invuln = 1; burst(px, py, '#78d2ff', 24, 220); pop(px, py - 30, 'Saved!', '#78d2ff', 26); beep(300, .2, 'triangle', .1, 400); buzz(20); shakeOn(6); flashOn('120,210,255', .4); return; }
+    state = 'over'; overAt = performance.now(); g.deathBy = how || 'meteor'; flashOn('255,90,90', .6);
     if (window.InkMoney) InkMoney.gameplayStop();
     g.shake = reduceMotion ? 0 : 14;
     burst(px, py, colorOf(skin.color).g, 40, 260); burst(px, py, '#ffd23f', 20, 180);
     beep(220, .3, 'sawtooth', .12, -170); buzz([30, 40, 60]);
     const isBest = g.score > best;
     if (isBest) { best = g.score; store.set('best', best); }
-    wallet += g.starsRun; store.set('wallet', wallet);
-    history.push({ s: g.score, m: mode }); history = history.slice(-20); store.set('history', history);
+    wallet += g.starsRun; store.set('wallet', wallet); g.committed = g.starsRun;
+    g.histEntry = { s: g.score, m: mode }; history.push(g.histEntry); history = history.slice(-20); store.set('history', history);
     setTimeout(() => {
       if (state !== 'over') return;
       ui.finalScore.textContent = g.score; ui.finalBest.textContent = 'Best ' + best;
@@ -763,6 +1035,24 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
       ui.score.hidden = true; ui.powers.innerHTML = ''; lastPw = ''; ui.over.hidden = false; paintWallet();
       if (window.InkMoney) { const got = g.starsRun; InkMoney.rewardButton($('inkReward'), { amount: got, min: 5, unit: 'stars', grant: n => { wallet += n; store.set('wallet', wallet); ui.finalStars.textContent = `+${got + n} stars (${wallet} total)`; paintWallet(); } }); }
     }, 260);
+  }
+  // Continue hook: brings a just-lost run back once, with the space ahead cleared and ~2 s of invulnerability.
+  // For a future "continue" button: window.gameRevive() returns true if it revived, false otherwise.
+  function revive() {
+    if (state !== 'over' || !g || g.revived) return false;
+    g.revived = true;
+    // un-save what crash() saved, so this run's stars and history count once, when it really ends
+    wallet -= g.committed; g.committed = 0; store.set('wallet', wallet);
+    if (g.histEntry && history[history.length - 1] === g.histEntry) { history.pop(); store.set('history', history); }
+    g.rocks = g.rocks.filter(r => Math.abs(wrap(r.a - g.ang)) > 1.8); g.gates = [];
+    if (g.boss && g.boss.pass) { g.boss.pass = null; g.boss.nextWarn = g.t + 2.2; }
+    g.invuln = 2.2; g.shake = 0; g.flash = 0; g.spawnT = Math.max(g.spawnT, 1.2);
+    state = 'play'; hideAll(); ui.score.hidden = false; paintWallet();
+    if (window.InkMoney) InkMoney.gameplayStart();
+    const [px, py] = polar(g.ang, g.radNow);
+    banner('BACK IN!', 'Second chance. Make it count!', '#b9f27a'); flashOn('185,242,122', .5); burst(px, py, '#b9f27a', 30, 240);
+    beep(440, .1, 'triangle', .1); beep(660, .1, 'triangle', .1, 0, .1); beep(880, .16, 'triangle', .1, 0, .2);
+    return true;
   }
   function onTap(e) {
     if (e) e.preventDefault();
@@ -783,8 +1073,13 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   // ---------- update ----------
   let clock = 0, lastPw = '';
   function update(rawDt) {
+    if (g.hitstop > 0) { g.hitstop -= rawDt; rawDt *= .35; } // a split-second of slow motion on razor-close hops
     clock += rawDt;
     const dt = (state === 'play' && g.slow > 0) ? rawDt * .55 : rawDt;
+    for (const b of g.banners) { b.age += rawDt; b.life -= rawDt; }
+    g.banners = g.banners.filter(b => b.life > 0);
+    g.flash = Math.max(0, g.flash - rawDt * 3);
+    if (g.boss) { g.boss.hurt = Math.max(0, g.boss.hurt - rawDt * 2.5); if (g.boss.gone) { g.boss.gone += rawDt; if (g.boss.gone > 1.5) g.boss = null; } }
     g.rad += (g.ring - g.rad) * Math.min(1, rawDt * 16);
     g.radNow = R.inner() + (R.outer() - R.inner()) * g.rad;
     g.hopPulse = Math.max(0, g.hopPulse - rawDt * 4);
@@ -799,42 +1094,57 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     if (state !== 'play') return;
 
     g.t += dt;
-    g.ang += speed() * dt;
+    g.ang += speed() * dt * g.dir;
     for (const k of ['magnet', 'slow', 'invuln']) if (g[k] > 0) g[k] -= rawDt;
     if (g.comboT > 0) { g.comboT -= dt; if (g.comboT <= 0) g.combo = 0; }
-    g.spawnT -= dt; if (g.spawnT <= 0) { spawnRock(); g.spawnT = spawnGap() * (.75 + Math.random() * .5); }
-    g.gemT -= dt; if (g.gemT <= 0) { spawnGem(); g.gemT = 1.6 + Math.random() * 1.6; }
+    if (g.styleT > 0) { g.styleT -= dt; if (g.styleT <= 0) { if (g.mult > 1) { const [sx, sy] = polar(g.ang, g.radNow); pop(sx, sy - 40, 'Style lost', '#d8c8ff', 18); } g.mult = 1; g.styleN = 0; } }
+    eventTick();
+    const evOn = g.ev && g.ev.phase === 'on' ? g.ev.kind : '', bossy = !!g.boss && !g.boss.gone; // no regular meteors while the Devourer is around
+    g.spawnT -= dt; if (g.spawnT <= 0) { if (!bossy) spawnRock(); g.spawnT = spawnGap() * (.75 + Math.random() * .5) * (evOn === 'storm' ? .5 : evOn === 'shower' ? 1.25 : 1); }
+    g.gemT -= dt; if (g.gemT <= 0) { spawnGem(evOn === 'shower'); g.gemT = evOn === 'shower' ? rand(.3, .5) : 1.6 + Math.random() * 1.6; }
+    if (!g.ev && g.t > 70 && danger() >= .6 && g.t >= g.gateNext) g.gateNext = g.t + (spawnGate() ? rand(6, 10) : .5);
     g.pwT -= dt; if (g.pwT <= 0) { spawnPower(); g.pwT = 9 + Math.random() * 7; }
 
     const [px, py] = polar(g.ang, g.radNow), pr = R.player();
     for (const r of g.rocks) {
       r.age += dt; r.spin += r.vs * dt; r.a += r.av * dt;
-      const rel = wrap(r.a - g.ang);
+      if (r.sw && !r.swOn && g.t >= r.sw.t) { r.swOn = true; const [sx, sy] = polar(r.a, ringR(r.sw.from)); burst(sx, sy, '#c08bff', 10, 140); beep(300, .12, 'triangle', .06, 300); }
+      if (r.sw && !r.swDone && g.t >= r.sw.t + .25) { r.swDone = true; r.ring = r.sw.to; }
+      const rel = wrap(r.a - g.ang) * g.dir;
       if (r.age > .45) {
-        const [rx, ry] = polar(r.a, ringR(r.ring));
-        if (Math.hypot(px - rx, py - ry) < pr * .9 + R.rock() * .8) { crash(); if (state !== 'play') return; }
+        const [rx, ry] = polar(r.a, rockRad(r, g.t));
+        if (Math.hypot(px - rx, py - ry) < pr * .9 + R.rock() * .8) { crash(r.sw ? 'switcher' : 'meteor'); if (state !== 'play') return; }
       }
       if (!r.passed && rel < -.25) {
-        r.passed = true; let pts = 1;
-        if (r.ring !== g.ring && g.t - g.lastHop < .35) { pts += 2; const [rx, ry] = polar(r.a, ringR(r.ring)); pop(rx, ry - 20, 'Close! +3', '#f4efff'); beep(990, .05, 'sine', .05); }
-        setScore(g.score + pts);
+        r.passed = true; setScore(g.score + 1);
+        const [rx, ry] = polar(r.a, ringR(r.ring));
+        if (r.ring !== g.ring && g.t - g.lastHop < .35) { stylish(2, 'Close!', rx, ry - 20, '#f4efff'); beep(990, .05, 'sine', .05); shakeOn(2); if (g.t - g.lastHop < .14) g.hitstop = .08; }
+        else if (r.sw) stylish(3, 'Fooled ya!', rx, ry - 20, '#c08bff');
       }
     }
-    g.rocks = g.rocks.filter(r => wrap(r.a - g.ang) > -1.4 || !r.passed);
+    g.rocks = g.rocks.filter(r => wrap(r.a - g.ang) * g.dir > -1.4 || !r.passed);
+    // light gates and the Devourer
+    if (gateHit(g.ang, g.radNow, g.t)) { crash('gate'); if (state !== 'play') return; }
+    if (serpentHit(g.ang, g.radNow, g.t)) { crash('devourer'); if (state !== 'play') return; }
+    for (const gt of g.gates) if (!gt.passed && wrap(gt.a - g.ang) * g.dir < -.15) { gt.passed = true; const [gx, gy] = polar(gt.a, g.radNow); stylish(3, 'Threaded!', gx, gy - 22, '#7df0ff'); }
+    g.gates = g.gates.filter(gt => wrap(gt.a - g.ang) * g.dir > -.9);
     for (const s of g.gems) {
       s.age += dt;
-      if (g.magnet > 0) { const d = wrap(g.ang - s.a); if (Math.abs(d) < 1.2 && d < .6) { s.a += Math.sign(d) * Math.min(Math.abs(d), 2.5 * dt); s.mr = (s.mr ?? s.ring) + ((g.rad) - (s.mr ?? s.ring)) * Math.min(1, dt * 6); } }
+      if (g.magnet > 0) { const d = wrap(g.ang - s.a); if (Math.abs(d) < 1.2 && d * g.dir < .6) { s.a += Math.sign(d) * Math.min(Math.abs(d), 2.5 * dt); s.mr = (s.mr ?? s.ring) + ((g.rad) - (s.mr ?? s.ring)) * Math.min(1, dt * 6); } }
       const rr = s.mr !== undefined ? R.inner() + (R.outer() - R.inner()) * s.mr : ringR(s.ring);
       const [sx, sy] = polar(s.a, rr);
       if (!s.got && Math.hypot(px - sx, py - sy) < pr + R.star()) {
         s.got = true; g.combo = g.comboT > 0 ? g.combo + 1 : 1; g.comboT = 1.4;
-        const pts = 3 + Math.min(g.combo - 1, 4); g.starsRun++; paintWallet();
-        setScore(g.score + pts); burst(sx, sy, '#ffd23f', 18, 160);
-        pop(sx, sy - 24, g.combo > 1 ? `+${pts} combo x${g.combo}` : `+${pts}`, '#ffd23f');
+        const col = s.pts ? '#ffe9a8' : '#ffd23f';
+        if (s.pts) { if (g.ev) g.ev.got++; } else { g.starsRun++; paintWallet(); } // shower sparks are points only
+        const pts = s.pts ? 2 : 3 + Math.min(g.combo - 1, 4); // stars score as before; shower sparks are a flat 2
+        setScore(g.score + pts); burst(sx, sy, col, 18, 160);
+        pop(sx, sy - 24, g.combo > 1 ? `+${pts} combo x${g.combo}` : `+${pts}`, col);
         beep(880 + g.combo * 60, .08, 'square', .06); beep(1320 + g.combo * 60, .1, 'square', .05, 0, .06);
+        if (g.combo >= 3 && g.combo % 3 === 0) stylish(1, 'Combo!', sx, sy - 50, '#ff8fd0');
       }
     }
-    g.gems = g.gems.filter(s => !s.got && wrap(s.a - g.ang) > -1.2);
+    g.gems = g.gems.filter(s => !s.got && wrap(s.a - g.ang) * g.dir > -1.2);
     for (const pw of g.powers) {
       pw.age += dt;
       const [sx, sy] = polar(pw.a, ringR(pw.ring));
@@ -846,8 +1156,9 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
         burst(sx, sy, '#ffffff', 20, 200); beep(520, .1, 'triangle', .1); beep(780, .1, 'triangle', .1, 0, .08); beep(1040, .14, 'triangle', .1, 0, .16); buzz(15);
       }
     }
-    g.powers = g.powers.filter(p => !p.got && wrap(p.a - g.ang) > -1.2);
-    if (g.score >= g.nextMilestone) { pop(cx, cy - R.outer() - 30, g.nextMilestone + '!', '#ffd23f', 40); beep(660, .1, 'triangle', .08); beep(990, .14, 'triangle', .08, 0, .1); g.nextMilestone += 25; }
+    g.powers = g.powers.filter(p => !p.got && wrap(p.a - g.ang) * g.dir > -1.2);
+    while (g.score >= g.nextMilestone) { celebrate(g.nextMilestone); g.nextMilestone += 25; }
+    if (!g.bestCalled && best >= 25 && g.score > best) { g.bestCalled = true; banner('NEW BEST!', 'Every point now is a record', '#b9f27a', .9); flashOn('185,242,122', .3); [784, 988, 1175].forEach((f, i) => beep(f, .12, 'square', .05, 0, i * .07)); }
     const w = Math.floor(g.score / WORLD_LEN) % WORLDS.length;
     if (w !== g.world) { g.worldFrom = g.world; g.world = w; g.worldT = 0; pop(cx, cy + 6, WORLDS[w].name, '#f4efff', 28); }
     paintPowers();
@@ -859,6 +1170,8 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     if (g.shield) parts.push('<span class="pw" style="color:#78d2ff">Shield</span>');
     if (g.magnet > 0) parts.push(`<span class="pw" style="color:#ff9a9a">Magnet ${Math.ceil(g.magnet)}</span>`);
     if (g.slow > 0) parts.push(`<span class="pw" style="color:#b9f27a">Slow-mo ${Math.ceil(g.slow)}</span>`);
+    if (g.mult > 1) parts.push(`<span class="pw" style="color:#ff8fd0">Style x${g.mult}</span>`);
+    if (g.boss && !g.boss.gone) parts.push(`<span class="pw" style="color:#c08bff">Hits ${g.boss.hits}/3</span>`);
     const html = parts.join('');
     if (html !== lastPw) { ui.powers.innerHTML = html; lastPw = html; }
   }
@@ -875,6 +1188,8 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     for (const s of bgStars) { ctx.globalAlpha = .35 + .35 * Math.sin(clock * 1.5 + s.t); ctx.fillStyle = '#e8e2ff'; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, TAU); ctx.fill(); }
     ctx.globalAlpha = 1;
     if (state === 'play' && g.slow > 0) { ctx.fillStyle = 'rgba(185,242,122,.06)'; ctx.fillRect(0, 0, W, H); }
+    if (g.boss) { ctx.fillStyle = `rgba(60,10,70,${.3 * (1 - Math.min(1, g.boss.gone))})`; ctx.fillRect(0, 0, W, H); }
+    if (g.ev && g.ev.kind === 'storm' && g.ev.phase === 'on') { ctx.fillStyle = `rgba(255,80,40,${.05 + .03 * Math.sin(clock * 6)})`; ctx.fillRect(0, 0, W, H); }
 
     ctx.save();
     if (g.shake > 0) ctx.translate((Math.random() - .5) * g.shake, (Math.random() - .5) * g.shake);
@@ -898,8 +1213,54 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     for (const s of g.gems) {
       const rr0 = s.mr !== undefined ? R.inner() + (R.outer() - R.inner()) * s.mr : ringR(s.ring);
       const [x, y] = polar(s.a, rr0), r = R.star() * Math.min(1, s.age * 4) * (1 + Math.sin(clock * 6) * .08);
-      ctx.shadowColor = '#ffd23f'; ctx.shadowBlur = 14; ctx.fillStyle = '#ffd23f'; star5(x, y, r, clock * 2); ctx.fill();
-      ctx.shadowBlur = 0; ctx.fillStyle = '#fff4c2'; star5(x, y, r * .45, clock * 2); ctx.fill();
+      const sc = s.pts ? '#ffe9a8' : '#ffd23f'; // shower sparks are paler and twinkle
+      ctx.shadowColor = sc; ctx.shadowBlur = s.pts ? 20 : 14; ctx.fillStyle = sc; star5(x, y, r * (s.pts ? .9 + .2 * Math.abs(Math.sin(clock * 9 + s.a * 5)) : 1), clock * (s.pts ? -3 : 2)); ctx.fill();
+      ctx.shadowBlur = 0; ctx.fillStyle = s.pts ? '#ffffff' : '#fff4c2'; star5(x, y, r * .45, clock * 2); ctx.fill();
+    }
+    // light gates: a dotted line across both rings, a bright beam on the ring it's covering, flicker on the ring it's about to cover
+    for (const gt of g.gates) {
+      const cov = gateRing(gt, g.t), cyc = gt.P + GATE_OFF, k = Math.max(0, (g.t - gt.t0) / cyc), i = Math.floor(k), into = (k - i) * cyc, next = (gt.ring0 + i + 1) % 2;
+      const [ix, iy] = polar(gt.a, R.planet() * 1.15), [ox, oy] = polar(gt.a, R.outer() + S * .06);
+      ctx.strokeStyle = 'rgba(125,240,255,.25)'; ctx.lineWidth = 2; ctx.setLineDash([3, 6]); ctx.beginPath(); ctx.moveTo(ix, iy); ctx.lineTo(ox, oy); ctx.stroke(); ctx.setLineDash([]);
+      for (const k2 of [0, 1]) {
+        const rr = ringR(k2), [ax, ay] = polar(gt.a, rr - S * .05), [bx, by] = polar(gt.a, rr + S * .05);
+        if (cov === k2) { ctx.strokeStyle = '#7df0ff'; ctx.lineWidth = 6; ctx.shadowColor = '#7df0ff'; ctx.shadowBlur = 16; }
+        else if (k2 === next && into > gt.P - .45 && Math.floor(clock * 16) % 2) { ctx.strokeStyle = 'rgba(125,240,255,.55)'; ctx.lineWidth = 3; }
+        else { ctx.strokeStyle = 'rgba(125,240,255,.12)'; ctx.lineWidth = 2; }
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.shadowBlur = 0;
+        ctx.fillStyle = '#7df0ff'; for (const [nx, ny] of [[ax, ay], [bx, by]]) { ctx.beginPath(); ctx.arc(nx, ny, 3, 0, TAU); ctx.fill(); }
+      }
+    }
+    // the Devourer: a warning arc on its ring, then the serpent with its tail star on a tether
+    const bs = g.boss && g.boss.pass;
+    if (bs) {
+      const rr = ringR(bs.ring);
+      if (!bs.active) {
+        const a1 = g.ang + g.dir * .5, a2 = g.ang + g.dir * 2.8;
+        ctx.strokeStyle = `rgba(255,70,120,${.3 + .45 * Math.abs(Math.sin(clock * 10))})`; ctx.lineWidth = S * .03; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.arc(cx, cy, rr, Math.min(a1, a2), Math.max(a1, a2)); ctx.stroke(); ctx.lineCap = 'butt';
+        const [wx, wy] = polar(g.ang + g.dir * 1.6, rr); ctx.fillStyle = '#fff'; ctx.font = `${Math.round(S * .07)}px "Lilita One", sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('!', wx, wy);
+        if (bs.wantTwin) { const b1 = g.ang + g.dir * 2.2, b2 = g.ang + g.dir * 3.1; ctx.strokeStyle = `rgba(255,70,120,${.2 + .3 * Math.abs(Math.sin(clock * 10 + 1))})`; ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(cx, cy, ringR(1 - bs.ring), Math.min(b1, b2), Math.max(b1, b2)); ctx.stroke(); ctx.lineCap = 'butt'; const [tx2, ty2] = polar(g.ang + g.dir * 2.65, ringR(1 - bs.ring)); ctx.fillText('x2', tx2, ty2); }
+      } else {
+        const h = serpentHead(bs, g.t), last = h + bs.d * (SEG - 1) * SEG_SP, tailA = h + bs.d * (SEG * SEG_SP + TAIL_GAP), hurt = g.boss.hurt;
+        if (!bs.tail) {
+          ctx.strokeStyle = 'rgba(255,210,63,.55)'; ctx.lineWidth = 2; ctx.setLineDash([3, 5]);
+          ctx.beginPath(); ctx.arc(cx, cy, rr, Math.min(last, tailA), Math.max(last, tailA)); ctx.stroke(); ctx.setLineDash([]);
+          const [tx, ty] = polar(tailA, rr); ctx.shadowColor = '#ffd23f'; ctx.shadowBlur = 18; ctx.fillStyle = '#ffd23f'; star5(tx, ty, R.star() * 1.3, clock * 4); ctx.fill(); ctx.shadowBlur = 0;
+        }
+        for (const [ring, h0] of serpents(bs, h, g.ang)) {
+          const r0 = ringR(ring);
+          for (let k = SEG - 1; k >= 0; k--) {
+            const [sx, sy] = polar(h0 + bs.d * k * SEG_SP, r0), sr = R.rock() * (1.15 - k * .05);
+            ctx.fillStyle = hurt > .4 ? '#ffffff' : k % 2 ? '#7a3fc0' : '#9a5ae0'; ctx.shadowColor = '#c08bff'; ctx.shadowBlur = k ? 0 : 18;
+            ctx.beginPath(); ctx.arc(sx, sy, sr, 0, TAU); ctx.fill();
+            if (k && k % 2 === 0) { ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.beginPath(); ctx.arc(sx, sy, sr * .45, 0, TAU); ctx.fill(); }
+          }
+          ctx.shadowBlur = 0;
+          const [hx, hy] = polar(h0, r0), fx = -bs.d * -Math.sin(h0), fy = -bs.d * Math.cos(h0), nx = Math.cos(h0), ny = Math.sin(h0), sr = R.rock() * 1.15;
+          for (const s of [-1, 1]) { const ex = hx + fx * sr * .35 + nx * s * sr * .4, ey = hy + fy * sr * .35 + ny * s * sr * .4; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex, ey, sr * .26, 0, TAU); ctx.fill(); ctx.fillStyle = '#ff4678'; ctx.beginPath(); ctx.arc(ex + fx * sr * .1, ey + fy * sr * .1, sr * .13, 0, TAU); ctx.fill(); }
+        }
+      }
     }
     for (const pw of g.powers) {
       const [x, y] = polar(pw.a, ringR(pw.ring)), r = R.pw() * Math.min(1, pw.age * 4);
@@ -914,29 +1275,35 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
       ctx.restore();
     }
     for (const r of g.rocks) {
-      const [x, y] = polar(r.a, ringR(r.ring)), rr = R.rock();
+      const [x, y] = polar(r.a, rockRad(r, g.t)), rr = R.rock();
       if (r.age < .45) {
         const blink = .4 + .6 * Math.abs(Math.sin(r.age * 18));
-        ctx.strokeStyle = r.av ? `rgba(255,70,120,${blink})` : `rgba(255,107,74,${blink})`; ctx.lineWidth = 3;
+        ctx.strokeStyle = r.sw ? `rgba(192,139,255,${blink})` : r.av ? `rgba(255,70,120,${blink})` : `rgba(255,107,74,${blink})`; ctx.lineWidth = 3;
         ctx.beginPath(); ctx.arc(x, y, rr * (1.5 - r.age), 0, TAU); ctx.stroke(); continue;
+      }
+      if (r.sw && !r.swOn) { // ring-switcher: dotted line to the ring it's about to jump to, blinking faster as it gets close
+        const [ox, oy] = polar(r.a, ringR(r.sw.to)), soon = clamp(1 - (r.sw.t - g.t) / .6, 0, 1);
+        ctx.strokeStyle = `rgba(192,139,255,${.35 + .45 * Math.abs(Math.sin(clock * (8 + soon * 16)))})`; ctx.setLineDash([4, 5]); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(ox, oy); ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(ox, oy, rr * .9, 0, TAU); ctx.stroke();
       }
       if (r.av) { // moving meteor: fiery streak behind it
         for (let i = 1; i <= 5; i++) { const [tx, ty] = polar(r.a - r.av * i * .06, ringR(r.ring)); ctx.globalAlpha = .35 - i * .06; ctx.fillStyle = '#ff4678'; ctx.beginPath(); ctx.arc(tx, ty, rr * (1 - i * .12), 0, TAU); ctx.fill(); }
         ctx.globalAlpha = 1;
       }
       ctx.save(); ctx.translate(x, y); ctx.rotate(r.spin);
-      ctx.shadowColor = r.av ? '#ff4678' : '#ff6b4a'; ctx.shadowBlur = 12;
+      ctx.shadowColor = r.sw ? '#c08bff' : r.av ? '#ff4678' : '#ff6b4a'; ctx.shadowBlur = 12;
       ctx.beginPath(); r.shape.forEach((m, i) => { const a = i / r.shape.length * TAU; ctx.lineTo(Math.cos(a) * rr * m, Math.sin(a) * rr * m); }); ctx.closePath();
       const rg = ctx.createRadialGradient(-rr * .3, -rr * .3, rr * .1, 0, 0, rr);
-      rg.addColorStop(0, r.av ? '#d9a0b8' : '#b6a7c9'); rg.addColorStop(1, r.av ? '#7a3050' : '#5a4a70');
-      ctx.fillStyle = rg; ctx.fill(); ctx.shadowBlur = 0; ctx.strokeStyle = r.av ? '#ff4678' : '#ff8a5c'; ctx.lineWidth = 2; ctx.stroke();
+      rg.addColorStop(0, r.sw ? '#dcc4ff' : r.av ? '#d9a0b8' : '#b6a7c9'); rg.addColorStop(1, r.sw ? '#55308f' : r.av ? '#7a3050' : '#5a4a70');
+      ctx.fillStyle = rg; ctx.fill(); ctx.shadowBlur = 0; ctx.strokeStyle = r.sw ? '#c08bff' : r.av ? '#ff4678' : '#ff8a5c'; ctx.lineWidth = 2; ctx.stroke();
       ctx.fillStyle = 'rgba(40,28,60,.55)'; ctx.beginPath(); ctx.arc(rr * .25, rr * .1, rr * .18, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.arc(-rr * .25, rr * .3, rr * .11, 0, TAU); ctx.fill();
       ctx.restore();
     }
     if (state !== 'over') {
       g.trail.forEach((tr, i) => { const [x, y] = polar(tr.a, tr.r), f = i / g.trail.length; trailDot(ctx, skin.trail, x, y, R.player() * f, f, tr.seed, skin.color); });
       const [px, py] = polar(g.ang, g.radNow);
-      if (!(g.invuln > 0 && Math.floor(clock * 20) % 2)) drawSpark(ctx, px, py, R.player() * (1 + g.hopPulse * .3), { color: skin.color, shape: skin.shape, time: clock, dir: g.ang + Math.PI / 2, shield: g.shield });
+      if (!(g.invuln > 0 && Math.floor(clock * 20) % 2)) drawSpark(ctx, px, py, R.player() * (1 + g.hopPulse * .3), { color: skin.color, shape: skin.shape, time: clock, dir: g.ang + g.dir * Math.PI / 2, shield: g.shield });
       if (state === 'play' && g.magnet > 0) { ctx.strokeStyle = `rgba(255,122,122,${.3 + .15 * Math.sin(clock * 10)})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px, py, R.player() * (3 + (clock * 6) % 2), 0, TAU); ctx.stroke(); }
     }
     for (const p of g.parts) { ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill(); }
@@ -944,6 +1311,27 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     for (const p of g.pops) { ctx.globalAlpha = Math.min(1, p.life * 2); ctx.font = `${p.size}px "Lilita One", sans-serif`; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(13,9,34,.85)'; ctx.strokeText(p.text, p.x, p.y); ctx.fillStyle = p.color; ctx.fillText(p.text, p.x, p.y); }
     ctx.globalAlpha = 1;
     ctx.restore();
+    drawScreenFx();
+  }
+  // screen-space effects: event warning stripes, banners, flash
+  function drawScreenFx() {
+    if (g.ev && g.ev.phase === 'warn') {
+      const a = .2 + .25 * Math.abs(Math.sin(clock * 8));
+      ctx.fillStyle = `rgba(${EVENTS[g.ev.kind].rgb},${a})`; ctx.fillRect(0, 0, W, 10); ctx.fillRect(0, H - 10, W, 10);
+    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    let ySmall = H * .22 + 64;
+    for (const bn of g.banners) {
+      const big = bn.size >= 1, a = Math.min(1, bn.life * 2.5);
+      const s = bn.age < .16 ? .55 + bn.age / .16 * .6 : bn.age < .3 ? 1.15 - (bn.age - .16) / .14 * .15 : 1;
+      const fs = Math.min(big ? 46 : 28, W * (big ? .11 : .07)) * bn.size * s, y = big ? H * .22 : ySmall;
+      ctx.globalAlpha = a; ctx.font = `${fs}px "Lilita One", sans-serif`; ctx.lineWidth = big ? 8 : 5; ctx.strokeStyle = 'rgba(13,9,34,.88)';
+      ctx.strokeText(bn.text, W / 2, y); ctx.fillStyle = bn.col; ctx.fillText(bn.text, W / 2, y);
+      if (bn.sub) { ctx.font = `800 ${big ? 15 : 13}px "Nunito", sans-serif`; ctx.lineWidth = 4; ctx.strokeText(bn.sub, W / 2, y + fs * .66); ctx.fillStyle = '#f4efff'; ctx.fillText(bn.sub, W / 2, y + fs * .66); }
+      if (!big) ySmall += 46;
+    }
+    ctx.globalAlpha = 1;
+    if (g.flash > 0) { ctx.fillStyle = `rgba(${g.flashCol},${g.flash * .35})`; ctx.fillRect(0, 0, W, H); }
   }
   function drawPreview() {
     if (ui.shop.hidden) return;
@@ -962,7 +1350,9 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     update(dt); draw(); drawPreview();
     requestAnimationFrame(frame);
   }
-  window.__orbit = { get state() { return state; }, get g() { return g; }, tap: onTap, start, setMode: m => { mode = m; } };
+  window.__orbit = { get state() { return state; }, get g() { return g; }, tap: onTap, start, setMode: m => { mode = m; }, hitAt, revive };
+  window.gameRevive = revive;                                            // continue hook (once per run)
+  window.gameCanRevive = () => state === 'over' && !!g && !g.revived;
   window.addEventListener('resize', resize);
   resize(); paintSound(); reset(); showMenu();
   if (window.InkMoney) { InkMoney.init({ game: 'orbithop' }); InkMoney.toast = toast; InkMoney.menuBar($('inkMenu')); InkMoney.loaded(); }

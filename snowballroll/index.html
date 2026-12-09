@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<meta name="game-build" content="2026-12-09T22:08:13Z">
+<meta name="game-build" content="2026-12-09T23:52:57Z">
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -86,7 +86,9 @@ html, body { margin: 0; padding: 0; background: #cfe8f6; overscroll-behavior: no
  *               The app sets window.INK_APP (ink-config.js, made from the app's ads.json) before the game loads.
  *   crazygames  the CrazyGames build (window.INK_PORTAL = 'crazygames', with their SDK). Their ads, no shop link, no purchases.
  *   poki        the Poki build (window.INK_PORTAL = 'poki', with their SDK). Same rules.
- *   web         games.inksparkstudio.com and anywhere else: no ads, no purchases, just the shop link.
+ *   web         games.inksparkstudio.com and anywhere else: the shop link, and once the site's ink-config.js sets
+ *               window.INK_WEB.adsenseClient, Google AdSense game ads (reward videos + a short ad between runs)
+ *               and the supporter-pass code from the InkSpark shop that turns them off.
  * Every call is safe in every place: whatever isn't available simply resolves false or does nothing,
  * so an older app without the ad plugins, or a browser, keeps working exactly as before.
  */
@@ -95,6 +97,8 @@ html, body { margin: 0; padding: 0; background: #cfe8f6; overscroll-behavior: no
   var Cap = window.Capacitor;
   var native = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
   var APP = window.INK_APP || {};
+  var WEB = window.INK_WEB || {};   // web only (games.inksparkstudio.com): set by the site's ink-config.js
+  var SUP_KEY = 'inkspark-supporter';
   var portal = String(window.INK_PORTAL || '');
   var mode = native ? 'app' : (portal === 'crazygames' || portal === 'poki') ? portal : 'web';
   var SHOP = 'https://inksparkstudio.com/';
@@ -115,7 +119,10 @@ html, body { margin: 0; padding: 0; background: #cfe8f6; overscroll-behavior: no
     adFree: false, adsReady: false, adLoaded: false, loading: false,
     privacyRequired: false, price: '', canBuy: false, sdk: null, busy: false
   };
-  try { st.adFree = mode === 'app' && localStorage.getItem(AF_KEY) === '1'; } catch (e) {}
+  try {
+    if (mode === 'app') st.adFree = localStorage.getItem(AF_KEY) === '1';
+    if (mode === 'web') st.adFree = !!WEB.adsenseClient && localStorage.getItem(SUP_KEY) === '1';
+  } catch (e) {}
   function changed() { listeners.forEach(function (f) { try { f(api.state()); } catch (e) {} }); }
   function setAdFree(v) {
     st.adFree = !!v;
@@ -244,6 +251,73 @@ html, body { margin: 0; padding: 0; background: #cfe8f6; overscroll-behavior: no
     });
   }
 
+  /* ---------- Web: Google AdSense game ads (H5 Ad Placement API) ---------- */
+  // Only on the web, and only once INK_WEB.adsenseClient is set. INK_WEB.test shows Google's test ads.
+  var adBreak = null, webPending = null;
+  function startWebAds() {
+    if (mode !== 'web' || !WEB.adsenseClient) return;
+    try {
+      var s = document.createElement('script');
+      s.async = true; s.crossOrigin = 'anonymous';
+      s.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=' + encodeURIComponent(WEB.adsenseClient);
+      if (WEB.test) s.setAttribute('data-adbreak-test', 'on');
+      s.setAttribute('data-ad-frequency-hint', WEB.frequency || '120s');
+      (document.head || document.documentElement).appendChild(s);
+      window.adsbygoogle = window.adsbygoogle || [];
+      adBreak = function (o) { window.adsbygoogle.push(o); };
+      adBreak({ preloadAdBreaks: 'on', sound: 'on', onReady: function () { st.webReady = true; changed(); } });  // this is adConfig
+    } catch (e) { adBreak = null; }
+  }
+  // Ask Google whether a reward video is available now; the button shows only if it is.
+  function prepareWebReward() {
+    if (!adBreak || !st.webReady || st.adFree || st.webRewardFn || st.webAsking) return;
+    st.webAsking = true;
+    adBreak({ type: 'reward', name: 'extra-coins',
+      beforeAd: function () { api.onAdStart && api.onAdStart(); },
+      afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+      beforeReward: function (showAdFn) { st.webRewardFn = showAdFn; changed(); },
+      adDismissed: function () { if (webPending) { webPending(false); webPending = null; } },
+      adViewed: function () { if (webPending) { webPending(true); webPending = null; } },
+      adBreakDone: function () { st.webAsking = false; st.webRewardFn = null; if (webPending) { webPending(false); webPending = null; } changed(); }
+    });
+  }
+  function webReward() {
+    var fn = st.webRewardFn;
+    if (!fn) return Promise.resolve(false);
+    st.webRewardFn = null;
+    return new Promise(function (res) { webPending = res; try { fn(); } catch (e) { webPending = null; res(false); } });
+  }
+  function webBreak() {
+    if (!adBreak || !st.webReady || st.adFree || st.busy) return Promise.resolve();
+    // An unclaimed reward offer is dropped: the player chose to play on instead.
+    st.webRewardFn = null; st.webAsking = false;
+    return new Promise(function (res) {
+      var done = false, started = false;
+      function fin() { if (!done) { done = true; res(); } }
+      adBreak({ type: 'next', name: 'between-runs',
+        beforeAd: function () { started = true; api.onAdStart && api.onAdStart(); },
+        afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+        adBreakDone: fin });
+      setTimeout(function () { if (!started) fin(); }, 1500);  // never hold the player up if no ad comes
+    });
+  }
+  // The $1.99 supporter pass from the InkSpark shop: a code turns off web ads in every game on this site.
+  function sha256hex(text) {
+    if (!(window.crypto && crypto.subtle && window.TextEncoder)) return Promise.resolve('');
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (b) {
+      return Array.prototype.map.call(new Uint8Array(b), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    });
+  }
+  function redeem(code) {
+    var c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!c) return Promise.resolve(false);
+    return sha256hex('inkspark:' + c).then(function (h) {
+      var ok = !!h && (WEB.supporterHashes || []).indexOf(h.slice(0, 20)) >= 0;
+      if (ok) { try { localStorage.setItem(SUP_KEY, '1'); } catch (e) {} st.adFree = true; st.webRewardFn = null; changed(); }
+      return ok;
+    });
+  }
+
   /* ---------- Look ---------- */
   var css = '' +
     '.ink-bar{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px;pointer-events:auto}' +
@@ -303,6 +377,18 @@ html, body { margin: 0; padding: 0; background: #cfe8f6; overscroll-behavior: no
         r.addEventListener('click', function () { restore().then(function (own) { toastMsg(own ? 'Ad-free pass restored.' : 'No Ad-free pass found on this Google account.'); }); });
         bar.appendChild(r);
       }
+      if (mode === 'web' && WEB.adsenseClient && !st.adFree && (WEB.supporterHashes || []).length) {
+        if (WEB.supporterUrl) {
+          var g = document.createElement('a'); g.className = 'ink-pill'; g.href = WEB.supporterUrl; g.target = '_blank'; g.rel = 'noopener';
+          g.textContent = 'No ads: supporter pass'; bar.appendChild(g);
+        }
+        var c = document.createElement('button'); c.type = 'button'; c.className = 'ink-pill'; c.textContent = 'I have a code';
+        c.addEventListener('click', function () {
+          var code = window.prompt('Enter your InkSpark supporter code');
+          if (code) redeem(code).then(function (ok) { toastMsg(ok ? 'Supporter pass on. No more ads here. Thank you!' : 'That code didn\'t work. Check it and try again.'); });
+        });
+        bar.appendChild(c);
+      }
       if (mode === 'app' && st.privacyRequired && AdMob) {
         var p = document.createElement('button'); p.type = 'button'; p.className = 'ink-pill'; p.textContent = 'Privacy choices';
         p.addEventListener('click', function () { AdMob.showPrivacyOptionsForm().catch(function () {}); });
@@ -327,7 +413,7 @@ html, body { margin: 0; padding: 0; background: #cfe8f6; overscroll-behavior: no
       btn.innerHTML = st.adFree ? 'Double it: +' + amount + ' ' + unit
         : '<span class="ink-play"></span>Watch a video: +' + amount + ' ' + unit;
     }
-    function sync() { if (!used) { btn.hidden = !(amount > 0 && api.canReward()); label(); } }
+    function sync() { if (!used) { if (mode === 'web' && !st.busy) prepareWebReward(); btn.hidden = !(amount > 0 && api.canReward()); label(); } }
     btn.onclick = function () {
       if (used || st.busy) return;
       st.busy = true; btn.disabled = true;
@@ -356,24 +442,28 @@ html, body { margin: 0; padding: 0; background: #cfe8f6; overscroll-behavior: no
     version: 1,
     mode: mode,
     init: function (o) { for (var k in o) cfg[k] = o[k]; return api; },
-    state: function () { return { mode: mode, adFree: st.adFree, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
+    state: function () { return { mode: mode, adFree: st.adFree, webReady: !!st.webReady, webReward: !!st.webRewardFn, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
     onChange: function (f) { listeners.push(f); },
     /* true when a reward can be given now (ad-free pass, a ready ad network, or a portal SDK). */
     canReward: function () {
       if (mode === 'app') return st.adFree || (!!AdMob && st.adsReady);
       if (mode === 'crazygames' || mode === 'poki') return st.adsReady;
+      if (mode === 'web') return st.adFree || !!st.webRewardFn;
       return false;
     },
     reward: function () {
       if (mode === 'app') return st.adFree ? Promise.resolve(true) : appReward();
       if (mode === 'crazygames' || mode === 'poki') return portalAd('rewarded').then(function (ok) { if (ok) watchedReward = true; return ok; });
+      if (mode === 'web') return st.adFree ? Promise.resolve(true) : webReward().then(function (ok) { if (ok) watchedReward = true; return ok; });
       return Promise.resolve(false);
     },
-    /* Call between runs ("play again"). Portals may show an ad here (they decide how often); the app and web never do. */
+    /* Call between runs ("play again"). Portals and the website (once AdSense is on) may show an ad here; Google and the
+       portals decide how often. The app never does, and supporters never see one. */
     breakTime: function () {
       // A portal never gets a break ad right after the player chose a reward video on the same screen.
       if (watchedReward) { watchedReward = false; return Promise.resolve(); }
       if (mode === 'crazygames' || mode === 'poki') return portalAd('break').then(function () {});
+      if (mode === 'web') return webBreak();
       return Promise.resolve();
     },
     gameplayStart: function () { watchedReward = false; gameplay(true); },
@@ -384,6 +474,7 @@ html, body { margin: 0; padding: 0; background: #cfe8f6; overscroll-behavior: no
         try { if (mode === 'poki') PokiSDK.gameLoadingFinished(); if (mode === 'crazygames') CrazyGames.SDK.game.loadingStop(); } catch (e) {}
       });
     },
+    redeem: redeem,
     shopLinks: function () { return mode === 'app' || mode === 'web'; },
     shopUrl: shopUrl,
     openShop: openShop,
@@ -398,7 +489,8 @@ html, body { margin: 0; padding: 0; background: #cfe8f6; overscroll-behavior: no
   window.InkMoney = api;
 
   if (mode === 'app') { startAds(); startBilling(); }
-  else if (mode !== 'web') startPortal();
+  else if (mode === 'web') startWebAds();
+  else startPortal();
 })();
 
 </script>
@@ -482,23 +574,32 @@ var Core = (function(){
     {at:0, name:"Bunny Hill"}, {at:150, name:"Pine Pass"}, {at:350, name:"Frosty Village"}, {at:600, name:"Glacier Run"},
     {at:900, name:"Northern Lights"}, {at:1250, name:"Avalanche Alley"}, {at:1650, name:"Yeti Peak"}, {at:2100, name:"Sky Summit"}
   ];
+  var BIGS = ["avalanche", "slalom", "stampede"], BIGN = {avalanche: "AVALANCHE!", slalom: "SLALOM GATES", stampede: "SLED STAMPEDE"};
   function worldIndex(s){ var i = 0; while (i+1 < WORLDS.length && s >= WORLDS[i+1].at) i++; if (s >= 2600) i = WORLDS.length - 1 - (Math.floor((s-2600)/500) % 3); return i; }
   // obstacle kinds: hard = always deadly; soft = smash if big enough (tough), else shrink
-  var KINDS = { tree: {hard: 1}, rock: {hard: 1, wide: 1}, sled: {hard: 1}, snowman: {tough: 2}, fence: {tough: 3, wide: 1}, crate: {tough: 4}, puddle: {melt: 1} };
-  function speed(run){ var p = run.p, d = run.d; return p.v0*(1 + p.vGrow*(1 - Math.exp(-d/8000)) + d/100000)*(run.slow > 0 ? 0.55 : 1); }
+  var KINDS = { tree: {hard: 1}, rock: {hard: 1, wide: 1}, sled: {hard: 1}, snowman: {tough: 2}, fence: {tough: 3, wide: 1}, crate: {tough: 4}, puddle: {melt: 1},
+    boulder: {hard: 1}, penguin: {hard: 1}, ice: {tough: 5, wide: 1} };
+  function speed(run){ var p = run.p, d = run.d, b = run.big, av = b && b.k === "avalanche" && d >= b.d0 - 200 && (b.d1 == null || d < b.d1) ? 1.12 : 1;
+    return p.v0*(1 + p.vGrow*(1 - Math.exp(-d/8000)) + d/100000)*(run.slow > 0 ? 0.55 : 1)*av; }
   function createRun(opts){
     opts = opts || {};
-    var p = params(opts.level || 5);
-    var run = { p: p, rand: mkRand(opts.seed || (Date.now() & 0xffffffff)), d: 0, lane: 2, x: laneX(2), from: 2, sw: 1, size: 1.6, v: p.v0,
+    var p = params(opts.level || 5), R = mkRand(opts.seed || (Date.now() & 0xffffffff));
+    var run = { p: p, rand: R, d: 0, lane: 2, x: laneX(2), from: 2, sw: 1, size: 1.6, v: p.v0,
       objs: [], spawnD: 520, lastD: 0, path: 2, nextPow: 1100, time: 0, alive: true, deadT: 0, bonus: 0, coins: 0, score: 0, combo: 0, comboT: 0, best: 0, near: 0,
-      shield: false, inv: 0, magnet: 0, dbl: 0, slow: 0, events: [], uid: 0, leftAt: -9, leftLane: -1 };
+      shield: false, inv: 0, magnet: 0, dbl: 0, slow: 0, air: 0, events: [], uid: 0, leftAt: -9, leftLane: -1,
+      bigAt: 26 + R()*6, bigN: 0, big: null, lm: 1, wi: 0, revives: 0 };
     for (var i = 0; i < 5; i++) add(run, {k: "coin", lane: 2, y: 200 + i*40});
     return run;
   }
   function add(run, o){ o.id = ++run.uid; if (o.x == null) o.x = laneX(o.lane); run.objs.push(o); return o; }
   function pick(R, list){ var tot = 0, i; for (i = 0; i < list.length; i++) tot += list[i][1]; var x = R()*tot; for (i = 0; i < list.length; i++){ x -= list[i][1]; if (x <= 0) return list[i][0]; } return list[0][0]; }
+  // lanes an obstacle covers on its way down (penguins slide across a few)
+  function lanesOf(o){ if (o.lanes) return o.lanes; if (o.wide) return [o.lane, o.lane + 1]; return [o.lane]; }
   function spawn(run){
-    var R = run.rand, p = run.p, d = run.spawnD, u = d/(2600*p.rf);
+    var R = run.rand, p = run.p, d = run.spawnD, u = d/(2600*p.rf), b = run.big;
+    if (!b && run.time >= run.bigAt){ b = run.big = {k: BIGS[run.bigN % BIGS.length], d0: d, d1: null, len: run.v*6.2, warned: false, go: false, gates: 0, got: 0}; b.name = BIGN[b.k]; run.bigN++; ev(run, "warn", null, {name: b.name, k: b.k}); }
+    var inBig = b && b.d1 == null;
+    if (inBig && d - b.d0 > b.len){ b.d1 = run.lastRow || d; inBig = false; }
     // the safe lane may shift one lane per row
     var np = run.path + (R() < 0.5 ? (R() < 0.5 ? -1 : 1) : 0); np = Math.max(0, Math.min(LANES - 1, np));
     var safe = {}; safe[run.path] = 1; safe[np] = 1; run.path = np;
@@ -509,32 +610,48 @@ var Core = (function(){
     if (u > 0.6) opts.push(["sled", 1.3]);
     if (u > 0.8) opts.push(["crate", 1.2]);
     if (u > 1.0) opts.push(["wall", 1.2]);
-    var kind = pick(R, opts), free = [];
+    if (u > 1.2) opts.push(["penguin", 1.3]);
+    if (u > 1.45) opts.push(["ice", 1.1]);
+    var kind = inBig ? (b.k === "avalanche" ? "aval" : b.k === "slalom" ? "trees" : "sled") : pick(R, opts), free = [];
     for (var i = 0; i < LANES; i++) if (!safe[i]) free.push(i);
     function take(){ if (!free.length) return -1; var j = Math.floor(R()*free.length); return free.splice(j, 1)[0]; }
-    if (kind === "trees"){ var n = 1 + Math.floor(R()*Math.min(3, 1 + u*2)); for (var a = 0; a < n; a++){ var l = take(); if (l >= 0) add(run, {k: "tree", lane: l, y: d + (R() - 0.5)*20}); } }
+    function pair(){ var starts = []; for (var s = 0; s < LANES - 1; s++) if (!safe[s] && !safe[s+1]) starts.push(s); return starts.length ? starts[Math.floor(R()*starts.length)] : -1; }
+    if (kind === "trees"){ var n = 1 + Math.floor(R()*Math.min(3, 1 + u*2)); if (inBig) n = 1 + (R() < 0.5 ? 1 : 0); for (var a = 0; a < n; a++){ var l = take(); if (l >= 0) add(run, {k: "tree", lane: l, y: d + (R() - 0.5)*20}); } }
     else if (kind === "snowman"){ var l2 = take(); if (l2 >= 0) add(run, {k: "snowman", lane: l2, y: d}); if (R() < 0.5){ var l3 = take(); if (l3 >= 0) add(run, {k: "tree", lane: l3, y: d}); } }
-    else if (kind === "fence" || kind === "rocks"){
-      var starts = []; for (var s = 0; s < LANES - 1; s++) if (!safe[s] && !safe[s+1]) starts.push(s);
-      if (starts.length){ var st = starts[Math.floor(R()*starts.length)]; add(run, {k: kind === "fence" ? "fence" : "rock", lane: st, x: laneX(st) + LW/2, y: d, wide: 1}); }
+    else if (kind === "fence" || kind === "rocks" || kind === "ice"){
+      var st = pair();
+      if (st >= 0){ add(run, {k: kind === "fence" ? "fence" : kind === "ice" ? "ice" : "rock", lane: st, x: laneX(st) + LW/2, y: d, wide: 1}); if (kind === "ice") for (var f3 = 0; f3 < LANES; f3++) if (!safe[f3] && f3 !== st && f3 !== st + 1) add(run, {k: "tree", lane: f3, y: d}); }
       else { var l4 = take(); if (l4 >= 0) add(run, {k: "tree", lane: l4, y: d}); }
     }
     else if (kind === "puddle"){ var l5 = take(); if (l5 >= 0) add(run, {k: "puddle", lane: l5, y: d}); var l6 = take(); if (l6 >= 0 && R() < 0.6) add(run, {k: "tree", lane: l6, y: d + 30}); }
-    else if (kind === "sled"){ var l7 = take(); if (l7 >= 0){ var to = l7 + (l7 === 0 ? 1 : l7 === LANES - 1 ? -1 : (R() < 0.5 ? -1 : 1)); if (safe[to]) to = l7; add(run, {k: "sled", lane: l7, to: to, y: d, vy: 60, moved: false}); } }
+    else if (kind === "sled"){
+      var ns = inBig ? 2 : 1;
+      for (var q = 0; q < ns; q++){ var l7 = take(); if (l7 >= 0){ var to = l7 + (l7 === 0 ? 1 : l7 === LANES - 1 ? -1 : (R() < 0.5 ? -1 : 1)); if (safe[to]) to = l7; add(run, {k: "sled", lane: l7, to: to, y: d + q*40, vy: 60, moved: false}); } }
+    }
     else if (kind === "crate"){ var l8 = take(); if (l8 >= 0) add(run, {k: "crate", lane: l8, y: d}); var l9 = take(); if (l9 >= 0) add(run, {k: "snowman", lane: l9, y: d}); }
+    else if (kind === "penguin"){
+      var st2 = pair();
+      if (st2 >= 0){ var dirp = R() < 0.5 ? 1 : 0, la = dirp ? st2 : st2 + 1, lb = dirp ? st2 + 1 : st2; add(run, {k: "penguin", lane: la, la: la, lb: lb, lanes: [st2, st2 + 1], y: d}); for (var f2 = 0; f2 < LANES; f2++) if (!safe[f2] && f2 !== st2 && f2 !== st2 + 1 && R() < 0.7) add(run, {k: "tree", lane: f2, y: d + 10}); }
+      else { var l10 = take(); if (l10 >= 0) add(run, {k: "tree", lane: l10, y: d}); }
+    }
+    else if (kind === "aval"){ var lvl = (p.level - 1)/9; for (var w2 = 0; w2 < LANES; w2++) if (!safe[w2] && R() < 0.72 + 0.28*lvl) add(run, {k: R() < 0.8 ? "boulder" : "snowman", lane: w2, y: d + (R() - 0.5)*16}); }
     else { for (var w = 0; w < LANES; w++) if (!safe[w] && R() < 0.85) add(run, {k: R() < 0.5 ? "tree" : "snowman", lane: w, y: d}); }
     var gap = Math.max(p.gapMin, p.gap0 - d/50)*(0.85 + R()*0.3);
     if (kind === "wall" || kind === "sled") gap += 50;
+    if (kind === "aval") gap = Math.max(gap, run.v*0.66) + 25;
+    if (inBig && b.k === "slalom") gap = Math.max(gap, run.v*0.55);
+    run.lastRow = d;
     // goodies on the safe lane between rows
     var my = d + gap*0.5;
-    if (d > run.nextPow){ run.nextPow = d + 1300 + R()*800; var ty = ["shield", "magnet", "double", "slow"]; add(run, {k: "pow", t: ty[Math.floor(R()*4)], lane: np, y: my}); }
-    else if (R() < 0.35) add(run, {k: "pile", lane: np, y: my});
-    else if (R() < 0.7){ var cnt = Math.max(2, Math.min(5, Math.floor(gap*0.5/34))); for (var c = 0; c < cnt; c++) add(run, {k: "coin", lane: np, y: my - (cnt - 1)*17 + c*34}); }
+    if (inBig && b.k === "slalom"){ add(run, {k: "flag", lane: np, y: my}); b.gates++; }
+    else if (d > run.nextPow){ run.nextPow = d + 1300 + R()*800; var ty = ["shield", "magnet", "double", "slow"]; add(run, {k: "pow", t: ty[Math.floor(R()*4)], lane: np, y: my}); }
+    else if (R() < 0.35) add(run, {k: u > 0.5 && R() < 0.14 ? "ramp" : "pile", lane: np, y: my});
+    else if (R() < (inBig ? 0.9 : 0.7)){ var cnt = Math.max(2, Math.min(5, Math.floor(gap*0.5/34))); for (var c = 0; c < cnt; c++) add(run, {k: "coin", lane: np, y: my - (cnt - 1)*17 + c*34}); }
     run.spawnD += gap;
   }
   function ev(run, t, o, extra){ var e = {t: t, x: o ? o.x : run.x, y: o ? o.y : run.d}; if (extra) for (var k in extra) e[k] = extra[k]; run.events.push(e); }
-  function bump(run, n){ run.combo += n; run.comboT = 2.4; if (run.combo > run.best) run.best = run.combo; }
   function mult(run){ return 1 + Math.min(4, Math.floor(run.combo/8)); }
+  function bump(run, n){ run.combo += n; run.comboT = 2.4; if (run.combo > run.best) run.best = run.combo; var m = mult(run); if (m > run.lm){ run.lm = m; ev(run, "mult", null, {m: m}); } }
   function rad(run){ return 9 + run.size*3.2; }
   function move(run, dir){
     if (!run.alive) return;
@@ -543,36 +660,51 @@ var Core = (function(){
     run.leftAt = run.time; run.leftLane = run.lane;
     run.from = run.x; run.lane = to; run.sw = 0;
   }
+  function die(run, o){ run.alive = false; run.deadT = 0; ev(run, "crash", o, {k: o.k}); run.score = Math.floor(run.d/10) + run.bonus; }
+  function bigTick(run){
+    var b = run.big; if (!b) return;
+    if (!b.go && run.d >= b.d0 - 40){ b.go = true; ev(run, "bigGo", null, {k: b.k}); }
+    if (b.d1 != null && run.d >= b.d1 + 60){
+      var bb = 30 + run.bigN*10, perfect = b.k === "slalom" && b.gates > 0 && b.got >= b.gates;
+      if (perfect) bb += 40;
+      run.bonus += bb; ev(run, "bigEnd", null, {b: bb, k: b.k, perfect: perfect, got: b.got, of: b.gates});
+      run.big = null; run.bigAt = run.time + 20 + run.rand()*7;
+    }
+  }
   function step(run, dt){
     if (!run.alive){ run.deadT += dt; return; }
     run.time += dt;
     var v = speed(run); run.v = v;
-    run.inv = Math.max(0, run.inv - dt); run.magnet = Math.max(0, run.magnet - dt); run.dbl = Math.max(0, run.dbl - dt); run.slow = Math.max(0, run.slow - dt);
-    if (run.comboT > 0){ run.comboT -= dt; if (run.comboT <= 0) run.combo = 0; }
+    run.inv = Math.max(0, run.inv - dt); run.magnet = Math.max(0, run.magnet - dt); run.dbl = Math.max(0, run.dbl - dt); run.slow = Math.max(0, run.slow - dt); run.air = Math.max(0, run.air - dt);
+    if (run.comboT > 0){ run.comboT -= dt; if (run.comboT <= 0){ run.combo = 0; run.lm = 1; } }
     var swT = 0.11 + (run.size - 1)*0.018;
     if (run.sw < 1){ run.sw = Math.min(1, run.sw + dt/swT); var e = 1 - Math.pow(1 - run.sw, 2); run.x = run.from + (laneX(run.lane) - run.from)*e; } else run.x = laneX(run.lane);
     run.size = Math.min(5, run.size + dt*0.03);
     run.d += v*dt;
     while (run.spawnD < run.d + AHEAD) spawn(run);
+    bigTick(run);
     var R = rad(run), keep = [];
     for (var i = 0; i < run.objs.length; i++){
       var o = run.objs[i], rel = o.y - run.d;
       if (o.k === "sled"){ o.y += o.vy*dt; rel = o.y - run.d; if (!o.moved && rel < 330){ o.moved = true; o.lane = o.to; o.tx = laneX(o.to); } if (o.tx != null) o.x += (o.tx - o.x)*Math.min(1, dt*5); }
+      if (o.k === "penguin"){ var f = Math.max(0, Math.min(1, (430 - rel)/300)); o.x = laneX(o.la) + (laneX(o.lb) - laneX(o.la))*f; o.lane = Math.round((o.x - X0)/LW); }
       if ((o.k === "coin") && run.magnet > 0 && Math.abs(rel) < 200){ o.x += (run.x - o.x)*Math.min(1, dt*8); o.y -= rel*Math.min(1, dt*8); rel = o.y - run.d; }
-      var half = o.wide ? LW*0.95 : o.k === "puddle" ? 24 : o.k === "coin" ? 10 : 16;
+      var half = o.wide ? LW*0.95 : o.k === "puddle" ? 24 : o.k === "coin" ? 10 : o.k === "ramp" || o.k === "flag" ? 20 : 16;
       var dx = Math.abs(o.x - run.x), hitX = dx < half + R*0.75, hitY = Math.abs(rel) < 10 + R*0.6;
       var kd = KINDS[o.k];
-      if (hitX && hitY && !o.used){
+      if (hitX && hitY && !o.used && (!kd || run.air <= 0)){
         o.used = true;
         if (o.k === "coin"){ var c = run.dbl > 0 ? 2 : 1; run.coins += c; bump(run, 1); run.bonus += 2*mult(run); ev(run, "coin", o, {n: c}); continue; }
         if (o.k === "pile"){ run.size = Math.min(5, run.size + 0.7); bump(run, 1); run.bonus += 5*mult(run); ev(run, "grow", o); continue; }
+        if (o.k === "ramp"){ run.air = 0.55; bump(run, 1); var ab = 15*mult(run); run.bonus += ab; ev(run, "air", o, {b: ab}); continue; }
+        if (o.k === "flag"){ var bg = run.big; if (bg) bg.got++; bump(run, 1); var fb = 8*mult(run)*(bg ? bg.got : 1); run.bonus += fb; ev(run, "gate", o, {b: fb, n: bg ? bg.got : 1}); continue; }
         if (o.k === "pow"){ if (o.t === "shield") run.shield = true; else if (o.t === "magnet") run.magnet = 8; else if (o.t === "double") run.dbl = 9; else run.slow = 5; ev(run, "pow", o, {p: o.t}); continue; }
-        if (kd.melt){ run.size -= 1; ev(run, "melt", o); if (run.size < 1){ run.alive = false; ev(run, "crash", o, {k: o.k}); run.score = Math.floor(run.d/10) + run.bonus; return; } continue; }
-        if (kd.tough && run.size >= kd.tough){ bump(run, 2); var b = 8*kd.tough*mult(run); run.bonus += b; ev(run, "smash", o, {b: b}); continue; }
-        if (run.inv > 0){ ev(run, "smash", o, {b: 0}); continue; }
+        if (kd.melt){ run.size -= 1; ev(run, "melt", o); if (run.size < 1){ die(run, o); return; } continue; }
+        if (kd.tough && run.size >= kd.tough){ bump(run, 2); var b = 8*kd.tough*mult(run); run.bonus += b; ev(run, "smash", o, {b: b, k: o.k}); continue; }
+        if (run.inv > 0){ ev(run, "smash", o, {b: 0, k: o.k}); continue; }
         if (run.shield){ run.shield = false; run.inv = 1.1; ev(run, "shield", o); continue; }
         if (kd.tough){ run.size -= 1; run.inv = 0.6; ev(run, "bonk", o); if (run.size >= 1) continue; }
-        run.alive = false; run.deadT = 0; ev(run, "crash", o, {k: o.k}); run.score = Math.floor(run.d/10) + run.bonus; return;
+        die(run, o); return;
       }
       // near miss: a hard obstacle passes in the lane you just left
       if (kd && kd.hard && !o.nm && rel < -(R*0.6 + 10) && rel > -60 && o.lane === run.leftLane && run.time - run.leftAt < 0.45 && Math.abs(o.x - run.x) >= half + R*0.75){
@@ -582,8 +714,19 @@ var Core = (function(){
     }
     run.objs = keep;
     run.score = Math.floor(run.d/10) + run.bonus;
+    var wi = worldIndex(run.score);
+    if (wi !== run.wi){ run.wi = wi; var wc = 2*(run.dbl > 0 ? 2 : 1); run.coins += wc; ev(run, "world", null, {i: wi, n: wc}); }
   }
-  return { LANES: LANES, LW: LW, laneX: laneX, KINDS: KINDS, params: params, createRun: createRun, step: step, move: move, mult: mult, rad: rad, speed: speed, WORLDS: WORLDS, worldIndex: worldIndex };
+  // continue hook: bring a dead run back, clear the slope just ahead, ~2s of safety, keep score and coins
+  function revive(run){
+    if (run.alive) return run;
+    run.alive = true; run.deadT = 0; run.inv = 2.2; run.revives++; run.events.length = 0;
+    run.size = Math.max(run.size, 1.6);
+    run.objs = run.objs.filter(function(o){ var rel = o.y - run.d; return !KINDS[o.k] || rel > 520 || rel < -20; });
+    ev(run, "revive", null);
+    return run;
+  }
+  return { LANES: LANES, LW: LW, laneX: laneX, KINDS: KINDS, lanesOf: lanesOf, params: params, createRun: createRun, step: step, move: move, mult: mult, rad: rad, speed: speed, revive: revive, WORLDS: WORLDS, worldIndex: worldIndex };
 })();
 
 if (typeof module !== "undefined") module.exports = Core;
@@ -637,6 +780,10 @@ const PAL = [
 const POWC = {shield:"#5ad0ff", magnet:"#e8445a", double:"#e8a800", slow:"#8a6aff"};
 const POWN = {shield:"Shield", magnet:"Magnet", double:"Double coins", slow:"Slow-mo"};
 let SC = 1, BY = 0, palFrom = PAL[0], palTo = PAL[0], palMix = 1;
+const FONT = 'Fredoka, sans-serif';
+let warnT = 0, warnS = "", multT = 0, multS = "", worldT = 0, worldS = "", tintT = 0;
+function confetti(x, y, n){ const cols = ["#e8445a", "#ffd447", "#5ad0ff", "#2fbf71", "#8a6aff", "#ffffff"]; for (let i = 0; i < n; i++){ const a = Math.random()*PI*2, s = 120 + Math.random()*260; FX.parts.push({x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s - 80, life: 0.9 + Math.random()*0.6, t: 0, col: cols[i % cols.length], kind: i % 3 ? "dot" : "star", sz: 3 + Math.random()*3}); } }
+function bigText(c, s, y, col, size, a){ c.save(); c.globalAlpha = a; c.textAlign = "center"; c.textBaseline = "middle"; c.font = "700 " + size + "px " + FONT; c.fillStyle = "rgba(20,58,90,.45)"; c.fillText(s, FX.W/2, y + 3); c.fillStyle = col; c.fillText(s, FX.W/2, y); c.restore(); }
 function curPal(){ if (palMix >= 1) return palTo; const o = {}; for (const k in palTo) o[k] = lerpCol(palFrom[k], palTo[k], palMix); return o; }
 const sy = rel => BY + rel*SC;
 function drawBall(c, x, y, rad, eq, t, roll, blink){
@@ -669,7 +816,32 @@ function badge(c, x, y, n, ok){ c.fillStyle = ok ? "#2fbf71" : "#e8445a"; c.begi
 function drawObj(c, o, r, t, P){
   const X = o.x*SC, Y = sy(o.y - r.d), k = SC;
   if (Y < -60 || Y > FX.H + 60) return;
-  if (o.k === "tree"){
+  if (o.k === "boulder"){
+    c.fillStyle = "rgba(40,80,120,.2)"; c.beginPath(); c.ellipse(X + 5*k, Y + 13*k, 19*k, 6*k, 0, 0, 7); c.fill();
+    c.fillStyle = "#e8f2f8"; c.strokeStyle = "#a8c4d6"; c.lineWidth = 2*k; c.beginPath(); c.arc(X, Y, 17*k, 0, 7); c.fill(); c.stroke();
+    c.fillStyle = "#8a96a4"; c.beginPath(); c.arc(X - 5*k, Y + 4*k, 5*k, 0, 7); c.arc(X + 6*k, Y - 3*k, 3.5*k, 0, 7); c.fill();
+  } else if (o.k === "penguin"){
+    const rel = o.y - r.d;
+    if (rel > 130 && o.la !== o.lb){ const dir = o.lb > o.la ? 1 : -1, ax = X + dir*30*k; c.globalAlpha = 0.5 + 0.5*Math.sin(t*14); c.fillStyle = "#1d1d26"; c.beginPath(); c.moveTo(ax + dir*8*k, Y); c.lineTo(ax - dir*4*k, Y - 7*k); c.lineTo(ax - dir*4*k, Y + 7*k); c.fill(); c.globalAlpha = 1; }
+    c.fillStyle = "rgba(40,80,120,.18)"; c.beginPath(); c.ellipse(X + 4*k, Y + 14*k, 13*k, 5*k, 0, 0, 7); c.fill();
+    c.fillStyle = "#1d1d26"; c.beginPath(); c.ellipse(X, Y, 12*k, 16*k, 0, 0, 7); c.fill();
+    c.fillStyle = "#fff"; c.beginPath(); c.ellipse(X, Y + 3*k, 8*k, 11*k, 0, 0, 7); c.fill();
+    c.fillStyle = "#ffb03a"; c.beginPath(); c.moveTo(X - 3*k, Y - 7*k); c.lineTo(X + 3*k, Y - 7*k); c.lineTo(X, Y - 2*k); c.fill();
+    c.fillStyle = "#fff"; c.beginPath(); c.arc(X - 4*k, Y - 10*k, 2.3*k, 0, 7); c.arc(X + 4*k, Y - 10*k, 2.3*k, 0, 7); c.fill(); c.fillStyle = "#1d1d26"; c.beginPath(); c.arc(X - 4*k, Y - 10*k, 1.1*k, 0, 7); c.arc(X + 4*k, Y - 10*k, 1.1*k, 0, 7); c.fill();
+  } else if (o.k === "ice"){
+    c.fillStyle = "rgba(40,80,120,.2)"; c.beginPath(); c.ellipse(X + 4*k, Y + 14*k, 58*k, 8*k, 0, 0, 7); c.fill();
+    c.fillStyle = "rgba(160,220,250,.9)"; rr(c, X - 58*k, Y - 18*k, 116*k, 32*k, 6*k); c.fill(); c.strokeStyle = "#5aaee0"; c.lineWidth = 2.5*k; c.stroke();
+    c.strokeStyle = "rgba(255,255,255,.85)"; c.lineWidth = 3*k; c.beginPath(); c.moveTo(X - 48*k, Y - 10*k); c.lineTo(X - 30*k, Y - 10*k); c.moveTo(X + 10*k, Y - 12*k); c.lineTo(X + 22*k, Y + 6*k); c.stroke();
+    badge(c, X, Y - 24*k, 5, r.size >= 5);
+  } else if (o.k === "ramp"){
+    c.fillStyle = "rgba(40,80,120,.18)"; c.beginPath(); c.ellipse(X + 3*k, Y + 10*k, 22*k, 6*k, 0, 0, 7); c.fill();
+    c.fillStyle = "#e8445a"; c.beginPath(); c.moveTo(X - 20*k, Y - 14*k); c.lineTo(X + 20*k, Y - 14*k); c.lineTo(X + 16*k, Y + 10*k); c.lineTo(X - 16*k, Y + 10*k); c.closePath(); c.fill();
+    c.fillStyle = "#fff"; for (let i = 0; i < 2; i++){ const yy = Y - 6*k + i*9*k; c.beginPath(); c.moveTo(X - 7*k, yy + 4*k); c.lineTo(X, yy - 2*k); c.lineTo(X + 7*k, yy + 4*k); c.lineTo(X + 4*k, yy + 5*k); c.lineTo(X, yy + 1*k); c.lineTo(X - 4*k, yy + 5*k); c.fill(); }
+  } else if (o.k === "flag"){
+    const got = o.used, cols = got ? ["#2fbf71", "#2fbf71"] : ["#e8445a", "#3a6ad9"];
+    for (const sd of [-1, 1]){ const fx = X + sd*24*k; c.fillStyle = "#555"; c.fillRect(fx - 1.5*k, Y - 22*k, 3*k, 26*k); c.fillStyle = cols[sd < 0 ? 0 : 1]; c.beginPath(); c.moveTo(fx, Y - 22*k); c.lineTo(fx - sd*14*k, Y - 16*k); c.lineTo(fx, Y - 10*k); c.fill(); }
+    c.strokeStyle = got ? "rgba(47,191,113,.6)" : "rgba(232,68,90,.35)"; c.setLineDash([4*k, 4*k]); c.lineWidth = 2*k; c.beginPath(); c.moveTo(X - 22*k, Y); c.lineTo(X + 22*k, Y); c.stroke(); c.setLineDash([]);
+  } else if (o.k === "tree"){
     c.fillStyle = "rgba(40,80,120,.18)"; c.beginPath(); c.ellipse(X + 6*k, Y + 14*k, 16*k, 6*k, 0, 0, 7); c.fill();
     c.fillStyle = "#7a4a22"; c.fillRect(X - 3*k, Y + 4*k, 6*k, 10*k);
     for (let i = 0; i < 3; i++){ c.fillStyle = P.pine; c.beginPath(); c.moveTo(X, Y - (22 - i*7)*k); c.lineTo(X - (12 + i*3)*k, Y + (2 + i*3)*k - i*0); c.lineTo(X + (12 + i*3)*k, Y + (2 + i*3)*k); c.closePath(); c.fill(); }
@@ -740,10 +912,11 @@ const G = {
   down(run, x){ Core.move(run, x < FX.W/2 ? -1 : 1); FX.beep(520, 0.04, "sine", 0.03); },
   key(run, k, down){ if (!down) return; if (k === "ArrowLeft" || k === "a") Core.move(run, -1); if (k === "ArrowRight" || k === "d") Core.move(run, 1); },
   control(){ return null; },
+  reset(){ warnT = 0; multT = 0; worldT = 0; tintT = 0; },
   autopilot(run){
     if (run.sw < 1 || Math.random() < 0.6) return null;
     const v = run.v, T = [9, 9, 9, 9, 9];
-    for (const o of run.objs){ const rel = o.y - run.d; if (rel < -5 || rel > v*1.2) continue; const kd = Core.KINDS[o.k]; if (!kd || (kd.tough && run.size >= kd.tough)) continue; const lanes = o.wide ? [o.lane, o.lane + 1] : [o.lane]; for (const l of lanes) T[l] = Math.min(T[l], rel/v); }
+    for (const o of run.objs){ const rel = o.y - run.d; if (rel < -5 || rel > v*1.2) continue; const kd = Core.KINDS[o.k]; if (!kd || (kd.tough && run.size >= kd.tough)) continue; const lanes = Core.lanesOf(o); for (const l of lanes) T[l] = Math.min(T[l], rel/v); }
     let best = run.lane, bs = -1; for (const l of [run.lane - 1, run.lane, run.lane + 1]){ if (l < 0 || l > 4) continue; const s = T[l] + (l === run.lane ? 0.05 : 0); if (s > bs){ bs = s; best = l; } }
     if (best !== run.lane && T[run.lane] < 1) Core.move(run, best - run.lane);
     return null;
@@ -769,7 +942,7 @@ const G = {
     // sparkles in snow
     for (let a = Math.floor((r.d + top)/45); a < (r.d + bot)/45; a++){ const h = hash(a*13 + 5); if (h < 0.5) continue; c.fillStyle = "#ffffff"; c.globalAlpha = 0.5 + 0.5*Math.sin(t*3 + a); c.fillRect((Core.laneX(0) - 20 + h*300)*SC, sy(a*45 - r.d), 2, 2); }
     c.globalAlpha = 1;
-    for (const o of r.objs) if (o.k === "puddle" || o.k === "pile") drawObj(c, o, r, t, P);
+    for (const o of r.objs) if (o.k === "puddle" || o.k === "pile" || o.k === "ramp" || o.k === "flag") drawObj(c, o, r, t, P);
     // ball
     const rad = Core.rad(r)*SC;
     if (r.alive || r.deadT < 0.1){
@@ -779,21 +952,48 @@ const G = {
       if (r.magnet > 0){ c.strokeStyle = "rgba(232,68,90,.3)"; c.lineWidth = 2*SC; c.beginPath(); c.arc(r.x*SC, BY, rad + (14 + (t*60) % 40)*SC, 0, 7); c.stroke(); }
       const flash = r.inv > 0 && Math.sin(t*30) > 0;
       c.globalAlpha = flash ? 0.5 : 1;
-      drawBall(c, r.x*SC, BY, rad, demo ? Object.assign({}, eq) : eq, t, r.d/20, (t % 3.3) < 0.12);
+      const lift = r.air > 0 ? Math.sin(PI*Math.min(1, 1 - r.air/0.55)) : 0;
+      if (lift > 0){ c.fillStyle = "rgba(40,80,120,.18)"; c.beginPath(); c.ellipse(r.x*SC, BY + rad*0.9, rad*(1 - lift*0.3), rad*0.3, 0, 0, 7); c.fill(); }
+      drawBall(c, r.x*SC, BY - lift*26*SC, rad*(1 + lift*0.25), demo ? Object.assign({}, eq) : eq, t, r.d/20, (t % 3.3) < 0.12);
+      if (r.inv > 0 && r.revives){ c.strokeStyle = "rgba(255,255,255,.8)"; c.lineWidth = 3*SC; c.beginPath(); c.arc(r.x*SC, BY, rad + (12 + Math.sin(t*12)*3)*SC, 0, 7); c.stroke(); }
       c.globalAlpha = 1;
     }
-    for (const o of r.objs) if (o.k !== "puddle" && o.k !== "pile") drawObj(c, o, r, t, P);
+    for (const o of r.objs) if (o.k !== "puddle" && o.k !== "pile" && o.k !== "ramp" && o.k !== "flag") drawObj(c, o, r, t, P);
+    if (demo) return;
+    // avalanche snow wall rumbling behind the ball
+    const av = r.big && r.big.k === "avalanche" && r.big.go;
+    if (av || tintT > 0){
+      tintT = av ? Math.min(1, tintT + dt*1.5) : Math.max(0, tintT - dt*0.8);
+      const wy = (BY - 60*SC)*tintT;
+      c.fillStyle = "rgba(255,255,255,.95)"; c.beginPath(); c.moveTo(0, 0); c.lineTo(0, wy);
+      for (let x = 0; x <= W; x += 16*SC){ c.lineTo(x, wy + (Math.sin(x*0.05 + t*9) + Math.sin(x*0.13 - t*7))*10*SC*tintT + 8*SC); }
+      c.lineTo(W, 0); c.fill();
+      if (av){ if (Math.random() < 0.6) FX.parts.push({x: Math.random()*W, y: wy + 10*SC, vx: (Math.random() - 0.5)*60, vy: 60 + Math.random()*120, life: 0.6, t: 0, col: "#ffffff", kind: "dot", sz: 3 + Math.random()*4}); if (Math.random() < 0.08) FX.shakeT = Math.max(FX.shakeT, 0.06); }
+    }
+    const fsB = Math.max(22, Math.min(34, W/13));
+    if (warnT > 0){ warnT -= dt; const a = Math.min(1, warnT*2)*(0.6 + 0.4*Math.abs(Math.sin(t*8))); bigText(c, "WARNING", H*0.66 - fsB, "#e8a800", fsB*0.7, a); bigText(c, warnS, H*0.66, "#e8445a", fsB, a); }
+    if (r.big && r.big.go && r.big.k === "slalom"){ c.fillStyle = "#143a5a"; c.font = "700 " + (14*SC) + "px " + FONT; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText("Gates " + r.big.got + " / " + r.big.gates, W/2, H*0.14); }
+    if (multT > 0){ multT -= dt; const sc = 1 + Math.max(0, multT - 0.7)*1.5; bigText(c, multS, BY + 110*SC, "#ffd447", fsB*1.4*sc, Math.min(1, multT*1.6)); }
+    if (worldT > 0){ worldT -= dt; bigText(c, worldS, H*0.5 + fsB*1.3, "#2fbf71", fsB*0.62, Math.min(1, worldT)); }
   },
   event(e, r){
     const X = e.x*SC, Y = sy(e.y - r.d);
     if (e.t === "coin"){ puff(X, Y, 5, "#ffd447", 90, 0.35); FX.beep(880 + Math.min(10, r.combo)*30, 0.06, "triangle", 0.05); }
     else if (e.t === "grow"){ puff(X, Y, 14, "#ffffff", 140, 0.5); popText(r.x*SC, BY + 50*SC, "Bigger!", "#2fbf71"); FX.beep(440, 0.15, "triangle", 0.06, 880); }
     else if (e.t === "pow"){ popText(r.x*SC, BY + 50*SC, POWN[e.p] + "!", POWC[e.p]); puff(X, Y, 14, POWC[e.p], 140, 0.5); FX.beep(500, 0.18, "triangle", 0.07, 1000); }
-    else if (e.t === "smash"){ puff(X, Y, 18, "#ffffff", 200, 0.5); puff(X, Y, 8, "#b8783a", 160, 0.5); if (e.b) popText(X, Y + 30*SC, "Smash! +" + e.b, "#e8445a"); FX.beep(160, 0.12, "square", 0.06, 90); FX.shakeT = 0.1; FX.buzz(15); }
+    else if (e.t === "smash"){ puff(X, Y, 18, "#ffffff", 200, 0.5); puff(X, Y, 8, "#b8783a", 160, 0.5); if (e.b) popText(X, Y + 30*SC, (e.k === "ice" ? "ICE SMASH! +" : "Smash! +") + e.b, "#e8445a"); FX.beep(160, 0.12, "square", 0.06, 90); FX.shakeT = e.k === "ice" ? 0.25 : 0.12; FX.buzz(15); if (e.k === "ice"){ puff(X, Y, 20, "#a0dcfa", 240, 0.6); FX.flashT = 0.06; } }
     else if (e.t === "bonk"){ puff(X, Y, 14, "#ffffff", 160, 0.4); popText(r.x*SC, BY + 50*SC, "Ouch! Smaller", "#e8445a"); FX.beep(220, 0.15, "sawtooth", 0.05, 120); FX.shakeT = 0.15; FX.buzz(25); }
     else if (e.t === "melt"){ puff(X, Y, 12, "#5aaae6", 120, 0.5); popText(r.x*SC, BY + 50*SC, "Melting!", "#3a8ad0"); FX.beep(300, 0.2, "sine", 0.05, 150); }
-    else if (e.t === "near"){ popText(r.x*SC, BY + 50*SC, "Close! +" + e.b, "#2fbf71"); FX.beep(1200, 0.08, "sine", 0.05, 1600); FX.buzz(8); }
+    else if (e.t === "near"){ popText(r.x*SC, BY + 50*SC, "Close call! +" + e.b, "#2fbf71"); puff(X, Y, 8, "#ffffff", 120, 0.3); FX.beep(1200, 0.08, "sine", 0.05, 1600); FX.buzz(8); FX.shakeT = Math.max(FX.shakeT, 0.05); }
     else if (e.t === "shield"){ puff(r.x*SC, BY, 22, "#5ad0ff", 200, 0.6); popText(r.x*SC, BY + 50*SC, "Shield saved you!", "#3a8ad0"); FX.beep(300, 0.2, "sawtooth", 0.05, 600); FX.shakeT = 0.2; FX.buzz(30); }
+    else if (e.t === "warn"){ warnT = 2.6; warnS = e.name; FX.beep(220, 0.25, "square", 0.05, 440); setTimeout(() => FX.beep(220, 0.25, "square", 0.05, 440), 450); FX.buzz(20); }
+    else if (e.t === "bigGo"){ FX.flashT = 0.08; FX.shakeT = 0.2; FX.beep(110, 0.4, "sawtooth", 0.05, 220); }
+    else if (e.t === "bigEnd"){ popText(r.x*SC, BY + 60*SC, (e.k === "avalanche" ? "Outran it! +" : e.perfect ? "Perfect slalom! +" : e.k === "slalom" ? "Gates " + e.got + "/" + e.of + " +" : "Survived! +") + e.b, "#2fbf71"); confetti(FX.W/2, BY + 40*SC, 40); FX.beep(660, 0.12, "triangle", 0.06, 990); setTimeout(() => FX.beep(990, 0.18, "triangle", 0.06, 1320), 120); }
+    else if (e.t === "mult"){ multT = 1.1; multS = "x" + e.m + "!"; FX.beep(500 + e.m*120, 0.12, "triangle", 0.06, 900 + e.m*150); FX.buzz(12); }
+    else if (e.t === "world"){ worldT = 2.2; worldS = "New world! +" + e.n + " coins"; confetti(FX.W/2, FX.H*0.45, 60); FX.flashT = 0.1; FX.beep(784, 0.2, "triangle", 0.06, 1568); }
+    else if (e.t === "air"){ puff(X, Y, 14, "#ffffff", 160, 0.5); popText(r.x*SC, BY + 50*SC, "Big air! +" + e.b, "#e8445a"); FX.beep(400, 0.25, "triangle", 0.06, 1000); FX.buzz(10); }
+    else if (e.t === "gate"){ puff(X, Y, 10, "#2fbf71", 120, 0.4); popText(r.x*SC, BY + 50*SC, "Gate " + e.n + "! +" + e.b, "#2fbf71"); FX.beep(700 + e.n*40, 0.08, "triangle", 0.05, 1100 + e.n*40); }
+    else if (e.t === "revive"){ puff(r.x*SC, BY, 40, "#5ad0ff", 260, 0.8); popText(r.x*SC, BY + 50*SC, "Back in it!", "#3a8ad0"); FX.flashT = 0.12; FX.beep(400, 0.3, "triangle", 0.07, 1200); }
     else if (e.t === "crash"){ puff(r.x*SC, BY, 34, "#ffffff", 260, 0.8); puff(r.x*SC, BY, 14, G.find("color", S.eq.color).d, 180, 0.7); FX.beep(180, 0.3, "sawtooth", 0.08, 60); FX.shakeT = 0.3; FX.flashT = 0.12; FX.buzz(60); }
   },
   preview(c, eq, size, t){

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>InkSpark Games: free games to play on your phone</title>
-<meta name="description" content="Eight free original games from InkSpark Studio. Play right in your browser, no download needed.">
+<meta name="description" content="Twenty free original games from InkSpark Studio. Play right in your browser, no download needed.">
 <meta name="theme-color" content="#FFF6EC" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#14122F" media="(prefers-color-scheme: dark)">
 <meta property="og:title" content="InkSpark Games">
@@ -200,7 +200,7 @@ body.playing{overflow:hidden}
     <div class="wrap">
       <div class="kicker">Free ✦ No download ✦ Play right here</div>
       <h1>Tiny games.<br>Big fun.</h1>
-      <p class="lead">Eight original games from InkSpark Studio. Tap one and you're playing in seconds. Your progress saves on this device.</p>
+      <p class="lead">Twenty original games from InkSpark Studio. Tap one and you're playing in seconds. Your progress saves on this device.</p>
       <nav class="quick" id="quick" aria-label="Start a game"></nav>
 
       <article class="feature">
@@ -218,7 +218,7 @@ body.playing{overflow:hidden}
       <div class="section-head">
         <h2 id="pick">Pick a game</h2>
         <div class="chips" role="group" aria-labelledby="pick">
-          <button class="chip" type="button" data-filter="all" aria-pressed="true">All 8</button>
+          <button class="chip" type="button" data-filter="all" aria-pressed="true">All 20</button>
           <button class="chip" type="button" data-filter="quick" aria-pressed="false">Quick tap</button>
           <button class="chip" type="button" data-filter="strategy" aria-pressed="false">Strategy</button>
           <button class="chip" type="button" data-filter="chill" aria-pressed="false">Chill</button>
@@ -276,7 +276,19 @@ body.playing{overflow:hidden}
     { id: 'pulsepop',     name: 'Pulse Pop',     short: 'Pulse',     cat: 'quick',    c: '#FF4FA3', line: 'Three charges. Pop the drones at just the right moment.' },
     { id: 'shieldspin',   name: 'Shield Spin',   short: 'Shield',    cat: 'quick',    c: '#FFD23F', line: 'Flip your shield. Block the shots, let the coins through.' },
     { id: 'snowballroll', name: 'Snowball Roll', short: 'Snowball',  cat: 'chill',    c: '#3BA4FF', line: 'Switch lanes and grow big enough to smash through.' },
-    { id: 'ziplinekid',   name: 'Zip Line Kid',  short: 'Zip Line',  cat: 'chill',    c: '#34D399', line: 'Hold to brake, let go to zoom past every hazard.' }
+    { id: 'ziplinekid',   name: 'Zip Line Kid',  short: 'Zip Line',  cat: 'chill',    c: '#34D399', line: 'Hold to brake, let go to zoom past every hazard.' },
+    { id: 'skyturret',    name: 'Sky Turret',    short: 'Turret',    cat: 'strategy', c: '#3BA4FF', line: 'Aim your turret, pick an upgrade after every wave, beat the boss.' },
+    { id: 'hivehold',     name: 'Hive Hold',     short: 'Hive',      cat: 'strategy', c: '#FFD23F', line: 'Build bee towers and stop the bugs before they reach the hive.' },
+    { id: 'switchyard',   name: 'Switch Yard',   short: 'Switch',    cat: 'strategy', c: '#FF4FA3', line: 'Flip the switches so every train reaches its color.' },
+    { id: 'skycake',      name: 'Sky Cake',      short: 'Cake',      cat: 'quick',    c: '#FF4FA3', line: 'Tap to drop each layer. Stack perfect slices up into space.' },
+    { id: 'beambounce',   name: 'Beam Bounce',   short: 'Beam',      cat: 'strategy', c: '#34D399', line: 'Turn the mirrors and bounce the laser onto every crystal.' },
+    { id: 'colortide',    name: 'Color Tide',    short: 'Tide',      cat: 'strategy', c: '#3BA4FF', line: 'Flood the board one color at a time before the tide runs out.' },
+    { id: 'fireflyjar',   name: 'Firefly Jar',   short: 'Firefly',   cat: 'chill',    c: '#FFD23F', line: 'Lead a swarm of fireflies home, past frogs and bats.' },
+    { id: 'jugglejam',    name: 'Juggle Jam',    short: 'Juggle',    cat: 'quick',    c: '#FF4FA3', line: 'Tap the balls to keep them all in the air. Never tap a bomb.' },
+    { id: 'ghostlight',   name: 'Ghost Light',   short: 'Ghost',     cat: 'quick',    c: '#34D399', line: 'Shine your flashlight on the ghosts before they reach the fire.' },
+    { id: 'pufflander',   name: 'Puff Lander',   short: 'Lander',    cat: 'chill',    c: '#3BA4FF', line: 'Puff left and right to land softly on every pad.' },
+    { id: 'deepcast',     name: 'Deep Cast',     short: 'Fishing',   cat: 'chill',    c: '#34D399', line: 'Sink the hook past the spikes, reel up a bucket of fish.' },
+    { id: 'snackshack',   name: 'Snack Shack',   short: 'Snack',     cat: 'strategy', c: '#FFD23F', line: 'Build every order in the right order and keep the crowd happy.' }
   ];
   var byId = {};
   GAMES.forEach(function (g) { byId[g.id] = g; });

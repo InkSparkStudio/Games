@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="fonts/fonts.css">
 <script src="ink-config.js"></script>
 <script src="native.js"></script>
-<meta name="shardkeep-build" content="2026-12-09T22:08:14Z">
+<meta name="shardkeep-build" content="2026-12-09T23:52:58Z">
 <title>Shardkeep</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
@@ -158,6 +158,8 @@ p { margin: 0; line-height: 1.5; }
 .chip.boss { background: rgba(255,93,115,.18); color: #ffb3bf; }
 .chip.breather { background: rgba(62,230,200,.16); color: var(--teal); }
 .chip.mega { background: rgba(255,210,63,.18); color: var(--gold); }
+.chip.champ { background: rgba(255,178,62,.18); color: var(--amber); }
+.badge.mile { font-size: 15px; padding: 8px 16px; background: linear-gradient(90deg, rgba(255,210,63,.25), rgba(169,144,255,.25)); animation: pop .5s cubic-bezier(.3,1.6,.5,1) both; }
 .cards { display: flex; flex-direction: column; gap: 8px; }
 .card { background: var(--deep); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: flex; gap: 12px; align-items: flex-start; }
 .card .dot { flex: none; width: 12px; height: 12px; border-radius: 4px; margin-top: 4px; }
@@ -271,7 +273,9 @@ html, body { background: #0d0f1e; overscroll-behavior: none; }
  *               The app sets window.INK_APP (ink-config.js, made from the app's ads.json) before the game loads.
  *   crazygames  the CrazyGames build (window.INK_PORTAL = 'crazygames', with their SDK). Their ads, no shop link, no purchases.
  *   poki        the Poki build (window.INK_PORTAL = 'poki', with their SDK). Same rules.
- *   web         games.inksparkstudio.com and anywhere else: no ads, no purchases, just the shop link.
+ *   web         games.inksparkstudio.com and anywhere else: the shop link, and once the site's ink-config.js sets
+ *               window.INK_WEB.adsenseClient, Google AdSense game ads (reward videos + a short ad between runs)
+ *               and the supporter-pass code from the InkSpark shop that turns them off.
  * Every call is safe in every place: whatever isn't available simply resolves false or does nothing,
  * so an older app without the ad plugins, or a browser, keeps working exactly as before.
  */
@@ -280,6 +284,8 @@ html, body { background: #0d0f1e; overscroll-behavior: none; }
   var Cap = window.Capacitor;
   var native = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
   var APP = window.INK_APP || {};
+  var WEB = window.INK_WEB || {};   // web only (games.inksparkstudio.com): set by the site's ink-config.js
+  var SUP_KEY = 'inkspark-supporter';
   var portal = String(window.INK_PORTAL || '');
   var mode = native ? 'app' : (portal === 'crazygames' || portal === 'poki') ? portal : 'web';
   var SHOP = 'https://inksparkstudio.com/';
@@ -300,7 +306,10 @@ html, body { background: #0d0f1e; overscroll-behavior: none; }
     adFree: false, adsReady: false, adLoaded: false, loading: false,
     privacyRequired: false, price: '', canBuy: false, sdk: null, busy: false
   };
-  try { st.adFree = mode === 'app' && localStorage.getItem(AF_KEY) === '1'; } catch (e) {}
+  try {
+    if (mode === 'app') st.adFree = localStorage.getItem(AF_KEY) === '1';
+    if (mode === 'web') st.adFree = !!WEB.adsenseClient && localStorage.getItem(SUP_KEY) === '1';
+  } catch (e) {}
   function changed() { listeners.forEach(function (f) { try { f(api.state()); } catch (e) {} }); }
   function setAdFree(v) {
     st.adFree = !!v;
@@ -429,6 +438,73 @@ html, body { background: #0d0f1e; overscroll-behavior: none; }
     });
   }
 
+  /* ---------- Web: Google AdSense game ads (H5 Ad Placement API) ---------- */
+  // Only on the web, and only once INK_WEB.adsenseClient is set. INK_WEB.test shows Google's test ads.
+  var adBreak = null, webPending = null;
+  function startWebAds() {
+    if (mode !== 'web' || !WEB.adsenseClient) return;
+    try {
+      var s = document.createElement('script');
+      s.async = true; s.crossOrigin = 'anonymous';
+      s.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=' + encodeURIComponent(WEB.adsenseClient);
+      if (WEB.test) s.setAttribute('data-adbreak-test', 'on');
+      s.setAttribute('data-ad-frequency-hint', WEB.frequency || '120s');
+      (document.head || document.documentElement).appendChild(s);
+      window.adsbygoogle = window.adsbygoogle || [];
+      adBreak = function (o) { window.adsbygoogle.push(o); };
+      adBreak({ preloadAdBreaks: 'on', sound: 'on', onReady: function () { st.webReady = true; changed(); } });  // this is adConfig
+    } catch (e) { adBreak = null; }
+  }
+  // Ask Google whether a reward video is available now; the button shows only if it is.
+  function prepareWebReward() {
+    if (!adBreak || !st.webReady || st.adFree || st.webRewardFn || st.webAsking) return;
+    st.webAsking = true;
+    adBreak({ type: 'reward', name: 'extra-coins',
+      beforeAd: function () { api.onAdStart && api.onAdStart(); },
+      afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+      beforeReward: function (showAdFn) { st.webRewardFn = showAdFn; changed(); },
+      adDismissed: function () { if (webPending) { webPending(false); webPending = null; } },
+      adViewed: function () { if (webPending) { webPending(true); webPending = null; } },
+      adBreakDone: function () { st.webAsking = false; st.webRewardFn = null; if (webPending) { webPending(false); webPending = null; } changed(); }
+    });
+  }
+  function webReward() {
+    var fn = st.webRewardFn;
+    if (!fn) return Promise.resolve(false);
+    st.webRewardFn = null;
+    return new Promise(function (res) { webPending = res; try { fn(); } catch (e) { webPending = null; res(false); } });
+  }
+  function webBreak() {
+    if (!adBreak || !st.webReady || st.adFree || st.busy) return Promise.resolve();
+    // An unclaimed reward offer is dropped: the player chose to play on instead.
+    st.webRewardFn = null; st.webAsking = false;
+    return new Promise(function (res) {
+      var done = false, started = false;
+      function fin() { if (!done) { done = true; res(); } }
+      adBreak({ type: 'next', name: 'between-runs',
+        beforeAd: function () { started = true; api.onAdStart && api.onAdStart(); },
+        afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+        adBreakDone: fin });
+      setTimeout(function () { if (!started) fin(); }, 1500);  // never hold the player up if no ad comes
+    });
+  }
+  // The $1.99 supporter pass from the InkSpark shop: a code turns off web ads in every game on this site.
+  function sha256hex(text) {
+    if (!(window.crypto && crypto.subtle && window.TextEncoder)) return Promise.resolve('');
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (b) {
+      return Array.prototype.map.call(new Uint8Array(b), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    });
+  }
+  function redeem(code) {
+    var c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!c) return Promise.resolve(false);
+    return sha256hex('inkspark:' + c).then(function (h) {
+      var ok = !!h && (WEB.supporterHashes || []).indexOf(h.slice(0, 20)) >= 0;
+      if (ok) { try { localStorage.setItem(SUP_KEY, '1'); } catch (e) {} st.adFree = true; st.webRewardFn = null; changed(); }
+      return ok;
+    });
+  }
+
   /* ---------- Look ---------- */
   var css = '' +
     '.ink-bar{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px;pointer-events:auto}' +
@@ -488,6 +564,18 @@ html, body { background: #0d0f1e; overscroll-behavior: none; }
         r.addEventListener('click', function () { restore().then(function (own) { toastMsg(own ? 'Ad-free pass restored.' : 'No Ad-free pass found on this Google account.'); }); });
         bar.appendChild(r);
       }
+      if (mode === 'web' && WEB.adsenseClient && !st.adFree && (WEB.supporterHashes || []).length) {
+        if (WEB.supporterUrl) {
+          var g = document.createElement('a'); g.className = 'ink-pill'; g.href = WEB.supporterUrl; g.target = '_blank'; g.rel = 'noopener';
+          g.textContent = 'No ads: supporter pass'; bar.appendChild(g);
+        }
+        var c = document.createElement('button'); c.type = 'button'; c.className = 'ink-pill'; c.textContent = 'I have a code';
+        c.addEventListener('click', function () {
+          var code = window.prompt('Enter your InkSpark supporter code');
+          if (code) redeem(code).then(function (ok) { toastMsg(ok ? 'Supporter pass on. No more ads here. Thank you!' : 'That code didn\'t work. Check it and try again.'); });
+        });
+        bar.appendChild(c);
+      }
       if (mode === 'app' && st.privacyRequired && AdMob) {
         var p = document.createElement('button'); p.type = 'button'; p.className = 'ink-pill'; p.textContent = 'Privacy choices';
         p.addEventListener('click', function () { AdMob.showPrivacyOptionsForm().catch(function () {}); });
@@ -512,7 +600,7 @@ html, body { background: #0d0f1e; overscroll-behavior: none; }
       btn.innerHTML = st.adFree ? 'Double it: +' + amount + ' ' + unit
         : '<span class="ink-play"></span>Watch a video: +' + amount + ' ' + unit;
     }
-    function sync() { if (!used) { btn.hidden = !(amount > 0 && api.canReward()); label(); } }
+    function sync() { if (!used) { if (mode === 'web' && !st.busy) prepareWebReward(); btn.hidden = !(amount > 0 && api.canReward()); label(); } }
     btn.onclick = function () {
       if (used || st.busy) return;
       st.busy = true; btn.disabled = true;
@@ -541,24 +629,28 @@ html, body { background: #0d0f1e; overscroll-behavior: none; }
     version: 1,
     mode: mode,
     init: function (o) { for (var k in o) cfg[k] = o[k]; return api; },
-    state: function () { return { mode: mode, adFree: st.adFree, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
+    state: function () { return { mode: mode, adFree: st.adFree, webReady: !!st.webReady, webReward: !!st.webRewardFn, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
     onChange: function (f) { listeners.push(f); },
     /* true when a reward can be given now (ad-free pass, a ready ad network, or a portal SDK). */
     canReward: function () {
       if (mode === 'app') return st.adFree || (!!AdMob && st.adsReady);
       if (mode === 'crazygames' || mode === 'poki') return st.adsReady;
+      if (mode === 'web') return st.adFree || !!st.webRewardFn;
       return false;
     },
     reward: function () {
       if (mode === 'app') return st.adFree ? Promise.resolve(true) : appReward();
       if (mode === 'crazygames' || mode === 'poki') return portalAd('rewarded').then(function (ok) { if (ok) watchedReward = true; return ok; });
+      if (mode === 'web') return st.adFree ? Promise.resolve(true) : webReward().then(function (ok) { if (ok) watchedReward = true; return ok; });
       return Promise.resolve(false);
     },
-    /* Call between runs ("play again"). Portals may show an ad here (they decide how often); the app and web never do. */
+    /* Call between runs ("play again"). Portals and the website (once AdSense is on) may show an ad here; Google and the
+       portals decide how often. The app never does, and supporters never see one. */
     breakTime: function () {
       // A portal never gets a break ad right after the player chose a reward video on the same screen.
       if (watchedReward) { watchedReward = false; return Promise.resolve(); }
       if (mode === 'crazygames' || mode === 'poki') return portalAd('break').then(function () {});
+      if (mode === 'web') return webBreak();
       return Promise.resolve();
     },
     gameplayStart: function () { watchedReward = false; gameplay(true); },
@@ -569,6 +661,7 @@ html, body { background: #0d0f1e; overscroll-behavior: none; }
         try { if (mode === 'poki') PokiSDK.gameLoadingFinished(); if (mode === 'crazygames') CrazyGames.SDK.game.loadingStop(); } catch (e) {}
       });
     },
+    redeem: redeem,
     shopLinks: function () { return mode === 'app' || mode === 'web'; },
     shopUrl: shopUrl,
     openShop: openShop,
@@ -583,7 +676,8 @@ html, body { background: #0d0f1e; overscroll-behavior: none; }
   window.InkMoney = api;
 
   if (mode === 'app') { startAds(); startBilling(); }
-  else if (mode !== 'web') startPortal();
+  else if (mode === 'web') startWebAds();
+  else startPortal();
 })();
 
 </script>
@@ -636,6 +730,8 @@ const Core = (() => {
     mender:  { name: 'Mender',     hp: 55,  spd: .88,  armor: 1, r: .30, cost: 22, unlock: 23, color: '#6dffb0', leak: 1, desc: 'Heals invaders around it. Take it out first.' },
     splitter:{ name: 'Splitter',   hp: 60,  spd: 1.0,  armor: 0, r: .31, cost: 16, unlock: 30, color: '#ff79c6', leak: 1, desc: 'Bursts into two Darts when destroyed.' },
     jugger:  { name: 'Juggernaut', hp: 300, spd: .5,   armor: 9, r: .42, cost: 40, unlock: 40, color: '#b8344c', leak: 3, desc: 'Heavy plating. Only big hits get through.' },
+    shade:   { name: 'Shade',      hp: 48,  spd: 1.15, armor: 0, r: .27, cost: 18, unlock: 44, color: '#8a7dff', leak: 1, cloak: true, desc: 'Fades from sight every few seconds. Towers cannot aim at it then, but Mortar splash, Chill pulses and your zaps still land.' },
+    hexer:   { name: 'Hexer',      hp: 72,  spd: .85,  armor: 2, r: .30, cost: 24, unlock: 52, color: '#ff8fe0', leak: 1, hex: true, desc: 'Scrambles the closest tower as it walks past. Kill it before it reaches your line.' },
   };
   const ENEMY_ORDER = Object.keys(ENEMIES);
 
@@ -646,6 +742,17 @@ const Core = (() => {
     { id: 'wraith', name: 'Phase Wraith', spd: .6,  armor: 2, r: .48, leak: 10, color: '#5ec8ff', blink: true, desc: 'Blinks forward through your lines.' },
     { id: 'hydra',  name: 'Hydra Core',   spd: .45, armor: 3, r: .54, leak: 12, color: '#ff6fb5', hydra: true, desc: 'Splits into smaller cores when destroyed.' },
   ];
+
+  // Champions: an elite invader with one affix leads the last wave of every sector ending in 7 (and 3, from sector 23).
+  const AFFIXES = {
+    swift:   { name: 'Swift',    unlock: 7,  color: '#ff9a5c', desc: 'Moves half again as fast.' },
+    bulwark: { name: 'Bulwark',  unlock: 17, color: '#c39bff', desc: 'Extra armor and a thick shield.' },
+    brood:   { name: 'Broodling', unlock: 23, color: '#ffd166', desc: 'Sheds mite packs as it walks.' },
+    phase:   { name: 'Phasing',  unlock: 27, color: '#5ec8ff', desc: 'Blinks forward through your lines.' },
+    rally:   { name: 'Warlord',  unlock: 33, color: '#ff5d73', desc: 'Invaders near it march 35% faster.' },
+  };
+  const AFFIX_ORDER = Object.keys(AFFIXES);
+  function isChampLevel(L) { const t = levelType(L); return t === 'normal' && (L % 10 === 7 || (L % 10 === 3 && L >= 23)); }
 
   const TOWERS = {
     bolt:  { name: 'Needle', cost: 50,  unlock: 1,  color: '#3ee6c8', desc: 'Fast single shots.', dmg: 9, rate: 2.4, range: 2.3 },
@@ -677,6 +784,9 @@ const Core = (() => {
     jammer:    { name: 'Static storm',   unlock: 28, desc: 'Every few seconds one tower is jammed for 5 seconds.' },
     volatile:  { name: 'Chain reaction', unlock: 32, desc: 'Invaders burst on death and jam nearby towers.' },
     shielded:  { name: 'Overshield',     unlock: 36, desc: 'Every invader carries a light shield.' },
+    surge:     { name: 'Power surge',    unlock: 42, good: true, desc: 'Every 14 seconds your towers overdrive and fire twice as fast for 3 seconds.' },
+    blackout:  { name: 'Blackout',       unlock: 48, desc: 'Every 13 seconds the lights fail: tower range drops by a third for 3.5 seconds.' },
+    warp:      { name: 'Warp gates',     unlock: 56, desc: 'Some invaders step out of rifts partway down the road.' },
   };
   const TWIST_ORDER = Object.keys(TWISTS);
 
@@ -730,7 +840,10 @@ const Core = (() => {
     return 100 * (1 + 0.06 * L) * Math.pow(1.012, L) * rh;
   }
   const TUNE = (typeof process !== "undefined" && process.env && process.env.TUNE) ? JSON.parse(process.env.TUNE) : {};
-  function hpMul(L) { const a = TUNE.a ?? 1, b = TUNE.b ?? 0.03, c = TUNE.c ?? 0; return a * 3.0 * Math.min(1, 0.6 + 0.1 * L) * (1 + b * (L - 1) + c * (L - 1) * (L - 1)) / (1 + 0.004 * Math.max(0, L - 45)); }
+  function hpMul(L) { const a = TUNE.a ?? 1, b = TUNE.b ?? 0.03, c = TUNE.c ?? 0.0003, k = TUNE.k ?? 40, cap = TUNE.cap ?? 0.6;
+    // the extra term makes mid and late sectors steadily tougher, levelling off past sector 90 so the endless climb stays fair
+    const extra = Math.min(cap, c * (L - 1) * (L - 1) / (1 + (L - 1) / k));
+    return a * 3.0 * Math.min(1, 0.6 + 0.1 * L) * (1 + b * (L - 1) + extra) / (1 + 0.004 * Math.max(0, L - 45)); }
 
   /* ---------- Paths ---------- */
   function walkPath(R, startC, coreC) {
@@ -889,6 +1002,8 @@ const Core = (() => {
     for (let p = 0; p < (o.swarmPacks || 0); p++) { const tt = R.range(0, t); const path = R.int(0, paths.length - 1); for (let g = 0; g < 4; g++) events.push({ type: 'swarm', t: tt + g * .2, path }); }
     if (o.gilded) events.push({ type: 'runner', gilded: true, t: R.range(t * .2, t * .8), path: R.int(0, paths.length - 1) });
     if (o.boss) events.push({ type: 'boss', t: t + 1.5, path: R.int(0, paths.length - 1) });
+    if (o.warp) for (const ev of events) if (ev.type !== 'boss' && !ev.gilded && R.chance(.2)) ev.d0 = R.range(.25, .45);
+    if (o.champ) events.push({ type: o.champ.base, champ: o.champ.affix, champPts: o.champ.pts, t: t * 0.55 + 1, path: R.int(0, paths.length - 1) });
     events.sort((a, b) => a.t - b.t);
     return { events, hpX, budget: wb, bodies };
   }
@@ -979,6 +1094,20 @@ const Core = (() => {
       boss = { ...BOSSES[idx], pass: Math.floor((L / 10 - 1) / BOSSES.length), mega: type === 'megaboss' };
       bossPts = enemyB * 0.4; enemyB *= 0.6;
     }
+    let champion = null;
+    if (isChampLevel(L)) {
+      const bases = roster.filter(id => !ENEMIES[id].group);
+      const avail = AFFIX_ORDER.filter(id => AFFIXES[id].unlock <= L);
+      if (bases.length && avail.length) {
+        const used = [];
+        for (let k = Math.max(1, L - 12); k < L; k++) if (memo[k] && memo[k].champion) used.push(memo[k].champion.affix);
+        const fresh = avail.find(id => AFFIXES[id].unlock === L);
+        const affix = fresh || R.weighted(avail, id => used.includes(id) ? 0.15 : 1);
+        const okBases = bases.filter(id => !((affix === 'bulwark' || L < 12) && ENEMIES[id].armor >= 4));
+        champion = { base: R.weighted(okBases.length ? okBases : bases, id => id === 'jugger' ? 0.5 : 1), affix, pts: enemyB * 0.15 };
+        enemyB *= 0.88;
+      }
+    }
     const nW = Math.min(8, 3 + Math.floor(L / 10));
     const avg = enemyB / nW;
     const waves = [];
@@ -989,13 +1118,14 @@ const Core = (() => {
         featured: featured && w < 2 ? featured : null, prefer: featured,
         swarmPacks: has('swarming') ? 1 + tierOf('swarming', L) + Math.floor(w / 3) : 0,
         gilded: has('gilded'), boss: !!(boss && w === nW - 1),
+        warp: has('warp'), champ: champion && w === nW - 1 ? champion : null,
       }));
     }
 
     const name = R.pick(ADJ) + ' ' + R.pick(NOUN);
     const fingerprint = [layout, objective, [...twists].sort().join(','), [...roster].sort().join(',')].join('|');
     return {
-      L, seed, salt, type, name, layout, objective, twists, roster, boss, mutation: mutationAt(L),
+      L, seed, salt, type, name, layout, objective, twists, roster, boss, champion, mutation: mutationAt(L),
       newBlocks: [newEnemy, newTwist, (LAYOUTS[layout].unlock === L && L > 1) ? layout : null,
         (OBJECTIVES[objective].unlock === L && objective !== 'boss') ? objective : null].filter(Boolean),
       newTower: TOWER_ORDER.find(id => TOWERS[id].unlock === L && L > 1) || null,
@@ -1006,12 +1136,16 @@ const Core = (() => {
     };
   }
 
-  const HARSH = { lowenergy: 1.2, fog: 1, armored: 1, shielded: 1, jammer: .8, haste: 1, regen: .8, volatile: .7, rubble: .6, overcharge: .6, swarming: .6 };
+  const HARSH = { blackout: .8, warp: .9, lowenergy: 1.2, fog: 1, armored: 1, shielded: 1, jammer: .8, haste: 1, regen: .8, volatile: .7, rubble: .6, overcharge: .6, swarming: .6 };
   function harshness(lv) {
     let s = 0;
     for (const id of lv.twists) if (HARSH[id]) s += HARSH[id] * (1 + 0.3 * tierOf(id, lv.L));
     if (lv.twists.includes('armored') && lv.roster.filter(id => ENEMIES[id].armor >= 4).length >= 2) s += 1;
+    if (lv.twists.includes('fog') && lv.twists.includes('blackout')) s += 0.5;
+    if (lv.roster.includes('shade')) s += 0.5 + (lv.twists.includes('fog') || lv.twists.includes('blackout') ? 0.4 : 0);
+    if (lv.roster.includes('hexer')) s += 0.4 + (lv.twists.includes('jammer') ? 0.4 : 0);
     if (lv.objective === 'perfect') s += 1.2 + (lv.paths.length >= 3 ? 0.6 : 0);
+    if (lv.objective === 'blitz' && lv.paths.length >= 3) s += 0.8;
     if (lv.type === 'breather') s += 0.5 * lv.roster.filter(id => ENEMIES[id].armor >= 4).length;
     return s;
   }
@@ -1066,7 +1200,7 @@ const Core = (() => {
     const R = rng(seed);
     const layout = R.pick(LAYOUT_ORDER);
     const roster = [];
-    const pool = ENEMY_ORDER.slice();
+    const pool = ENEMY_ORDER.slice(0, 9);
     const nTypes = R.int(3, 5);
     while (roster.length < nTypes && pool.length) roster.push(pool.splice(R.int(0, pool.length - 1), 1)[0]);
     const twists = [];
@@ -1074,7 +1208,7 @@ const Core = (() => {
     const hOf = (list) => harshness({ L, twists: list, roster, objective: 'endless', type: 'daily', paths: [] });
     let guard = 0;
     while (twists.length < nTw && guard++ < 60) {
-      const cand = TWIST_ORDER.filter(id => !twists.includes(id) && hOf([...twists, id]) <= 2.0);
+      const cand = TWIST_ORDER.slice(0, 13).filter(id => !twists.includes(id) && hOf([...twists, id]) <= 2.0);
       if (!cand.length) break;
       twists.push(R.pick(cand));
     }
@@ -1163,6 +1297,8 @@ const Core = (() => {
       buildsLeft: lv.objective === 'tight' ? 4 + Math.floor(L / 12) : Infinity,
       stormT: 3, jamT: 6, time: 0, kills: 0, leaks: 0, uid: 0, assist: opts.assist || 0,
       score: 0, wavesCleared: 0, daily: !!opts.daily,
+      combo: 0, comboT: 0, bestCombo: 0, perfectWaves: 0, clutch: 0, waveLeaks: 0,
+      surgeCd: 6, surgeT: 0, darkCd: 9, darkT: 0, revived: false, lostFrom: null,
     };
     if (lv.objective === 'perfect') run.coreMax = 3;
     run.coreHp = run.coreMax;
@@ -1217,7 +1353,7 @@ const Core = (() => {
     if (run.lv.endless && run.waveIdx >= run.lv.waves.length) run.lv.waves.push(dailyWave(run.lv, run.waveIdx));
     run.wave = run.lv.waves[run.waveIdx];
     run.queue = run.wave.events.slice();
-    run.waveT = 0; run.state = 'wave';
+    run.waveT = 0; run.state = 'wave'; run.waveLeaks = run.leaks;
     fx('wave', { idx: run.waveIdx, total: run.lv.endless ? 0 : run.lv.waves.length, boss: run.wave.events.some(e => e.type === 'boss') });
   }
   function callWave(run) {
@@ -1237,6 +1373,11 @@ const Core = (() => {
     const bonus = Math.round(10 + 0.12 * run.wave.budget * run.bountyMul / 0.6);
     run.energy += bonus;
     fx('waveclear', { bonus });
+    if (run.leaks === run.waveLeaks && run.lv.objective !== 'blitz' && run.enemies.length === 0) {
+      const extra = Math.max(3, Math.round(bonus * 0.25));
+      run.energy += extra; run.perfectWaves++;
+      fx('perfectwave', { extra, idx: run.waveIdx });
+    }
     run.state = 'gap';
     run.timer = run.lv.objective === 'blitz' ? 1.2 : run.lv.endless ? 3 : 6;
   }
@@ -1246,7 +1387,24 @@ const Core = (() => {
     run.stars = ratio >= 1 ? 3 : ratio > 0.5 ? 2 : 1;
     fx('win', run);
   }
-  function lose(run) { if (run.state === 'lost' || run.state === 'won') return; run.state = 'lost'; fx('lose', run); }
+  function lose(run) { if (run.state === 'lost' || run.state === 'won') return; run.lostFrom = run.state; run.state = 'lost'; fx('lose', run); }
+  // Bring a just-lost run back once (hook for a future "continue" button). Pushes the invaders back,
+  // restores half the core, freezes the field for 3 seconds and fills Nova. Returns true if revived.
+  function revive(run) {
+    if (!run || run.state !== 'lost' || run.revived) return false;
+    run.revived = true;
+    run.coreHp = Math.max(1, Math.ceil(run.coreMax / 2));
+    for (const e of run.enemies) {
+      if (e.dead) continue;
+      const p = run.lv.paths[e.path];
+      e.d = Math.max(0, Math.min(e.d - 2.5, p.len * 0.6));
+      pathPos(p, e.d, tmp); e.x = tmp.x; e.y = tmp.y; e.dx = tmp.dx; e.dy = tmp.dy;
+    }
+    run.freezeT = 3; run.nova = 1;
+    run.state = run.lostFrom === 'build' || run.lostFrom === 'gap' ? run.lostFrom : 'wave';
+    fx('revive', run.lv.core);
+    return true;
+  }
 
   const tmp = { x: 0, y: 0, dx: 0, dy: 1 };
   function spawn(run, ev, d0 = 0, scale = 1, gen = 0) {
@@ -1262,21 +1420,30 @@ const Core = (() => {
     } else {
       const d = ENEMIES[ev.type];
       const tier = tierOf(ev.type, lv.L);
-      const hp = d.hp * run.hpMul * (run.wave ? run.wave.hpX : 1) * (1 + 0.25 * tier) * (ev.gilded ? 2 : 1) * scale;
+      const hp = ev.champ ? Math.max(ev.champPts * 4, d.hp * 2 * (run.wave ? run.wave.hpX : 1)) * run.hpMul * (1 + 0.25 * tier)
+        : d.hp * run.hpMul * (run.wave ? run.wave.hpX : 1) * (1 + 0.25 * tier) * (ev.gilded ? 2 : 1) * scale;
       e = { type: ev.type, name: d.name, hp, maxHp: hp, spd: d.spd * (1 + 0.08 * tier) * (ev.gilded ? 1.35 : 1),
         armor: d.armor + (d.armor > 0 || tier >= 2 ? tier : 0) + run.armorAdd, r: d.r,
         reward: d.cost * (1 + 0.4 * tier) * (ev.gilded ? 10 : 1) * (scale < 1 ? 0.3 : 1), leak: d.leak, color: ev.gilded ? '#ffd23f' : d.color,
         shield: d.shield ? d.shield * run.hpMul * (1 + 0.25 * tier) : 0, gilded: !!ev.gilded, tier };
       e.shield += run.shieldFrac * hp;
+      if (ev.champ) {
+        const A = AFFIXES[ev.champ];
+        e.champ = ev.champ; e.name = A.name + ' ' + d.name; e.r = d.r * 1.5; e.reward *= 8; e.leak = Math.max(3, d.leak * 2);
+        if (ev.champ === 'swift') e.spd *= 1.5;
+        if (ev.champ === 'bulwark') { e.armor += 4; e.shield += hp * 0.4; }
+      }
       e.maxShield = e.shield;
     }
     e.id = ++run.uid; e.path = ev.path || 0; e.d = d0; e.slowT = 0; e.slowF = 0; e.flash = 0; e.sinceHit = 99;
-    e.blinkT = 2.4; e.healT = 1; e.broodT = 3; e.dead = false;
+    e.blinkT = 2.4; e.healT = 1; e.broodT = 3; e.dead = false; e.cloakT = 2.6; e.cloaked = false; e.hexT = 2.5;
     const p = lv.paths[e.path] || lv.paths[0];
     e.path = lv.paths.indexOf(p);
+    if (ev.d0 && !d0) e.d = ev.d0 * p.len;
     pathPos(p, e.d, tmp); e.x = tmp.x; e.y = tmp.y; e.dx = tmp.dx; e.dy = tmp.dy;
     run.enemies.push(e);
     fx('spawn', e);
+    if (ev.d0 && !d0) fx('warp', e);
     return e;
   }
 
@@ -1292,7 +1459,15 @@ const Core = (() => {
     if (!opts.pierceArmor && e.armor > 0) d = Math.max(d * 0.2, d - e.armor);
     e.hp -= d;
     if (e.hp <= 0) kill(run, e);
+    else if (e.type === 'boss' && !e.gen && !e.enraged && e.hp < e.maxHp * 0.5) enrage(run, e);
     return d;
+  }
+  // A boss at half health speeds up and calls an escort out of the gates.
+  function enrage(run, e) {
+    e.enraged = true; e.spd *= 1.25;
+    fx('enrage', e);
+    const lv = run.lv, n = 3 + Math.floor(run.L / 30);
+    for (let k = 0; k < n; k++) spawn(run, { type: lv.roster[k % lv.roster.length] || 'grunt', path: k % lv.paths.length }, 0, 0.8);
   }
 
   function kill(run, e) {
@@ -1301,8 +1476,14 @@ const Core = (() => {
     const rew = Math.max(1, Math.round(e.reward * run.bountyMul));
     run.energy += rew;
     run.score += Math.round(e.reward * 2);
-    run.nova = Math.min(1, run.nova + (e.type === 'boss' ? 0.3 : 0.01));
+    run.nova = Math.min(1, run.nova + (e.type === 'boss' ? 0.3 : e.champ ? 0.15 : 0.01));
     fx('kill', { e, rew });
+    run.combo = run.comboT > 0 ? run.combo + 1 : 1; run.comboT = 1.3;
+    if (run.combo > run.bestCombo) run.bestCombo = run.combo;
+    if (COMBO_STEPS.includes(run.combo)) { const b = Math.round(run.combo * 0.5); run.energy += b; run.score += run.combo * 10; fx('combo', { n: run.combo, b }); }
+    const rem = run.lv.paths[e.path].len - e.d;
+    if (rem < 1.1 && e.type !== 'boss') { run.energy += 2; run.clutch++; fx('clutch', { x: e.x, y: e.y }); }
+    if (KILL_MILES.includes(run.kills)) fx('milestone', { kills: run.kills });
     const lv = run.lv;
     if (e.type === 'splitter') {
       for (let k = 0; k < 2; k++) spawn(run, { type: 'runner', path: e.path }, Math.max(0, e.d - k * .35), 0.8);
@@ -1320,6 +1501,8 @@ const Core = (() => {
     }
   }
 
+  const COMBO_STEPS = [5, 10, 15, 20, 30, 40, 50, 75, 100];
+  const KILL_MILES = [100, 250, 500, 1000];
   function zapDamage(run) { return 10 * (1 + 0.05 * (run.L - 1)); }
   function zap(run, e) {
     if (run.zapCd > 0 || e.dead || run.state === 'won' || run.state === 'lost') return false;
@@ -1351,7 +1534,7 @@ const Core = (() => {
     let best = null, bestRem = Infinity;
     const lv = run.lv;
     for (const e of run.enemies) {
-      if (e.dead || e.d < 0.2) continue;
+      if (e.dead || e.d < 0.2 || e.cloaked) continue;
       const dx = e.x - t.x, dy = e.y - t.y;
       if (dx * dx + dy * dy > (range + e.r * .5) ** 2) continue;
       const rem = lv.paths[e.path].len - e.d;
@@ -1380,6 +1563,13 @@ const Core = (() => {
     }
     run.zapCd = Math.max(0, run.zapCd - dt);
     if (run.freezeT > 0) run.freezeT -= dt;
+    if (run.comboT > 0) { run.comboT -= dt; if (run.comboT <= 0) run.combo = 0; }
+    if (run.surgeT > 0) run.surgeT -= dt;
+    if (run.darkT > 0) run.darkT -= dt;
+    if (run.state === 'wave') {
+      if (lv.twists.includes('surge')) { run.surgeCd -= dt; if (run.surgeCd <= 0) { run.surgeCd = 14; run.surgeT = 3; fx('surge', run.lv.core); } }
+      if (lv.twists.includes('blackout')) { run.darkCd -= dt; if (run.darkCd <= 0) { run.darkCd = 13; run.darkT = 3.5; fx('blackout', run.lv.core); } }
+    }
 
     updateEnemies(run, dt);
     updateTowers(run, dt);
@@ -1421,6 +1611,8 @@ const Core = (() => {
   function updateEnemies(run, dt) {
     const lv = run.lv;
     const frozen = run.freezeT > 0;
+    let rallies = null;
+    for (const e of run.enemies) if (e.champ === 'rally' && !e.dead) (rallies || (rallies = [])).push(e);
     for (let i = 0; i < run.enemies.length; i++) {
       const e = run.enemies[i];
       if (e.dead) continue;
@@ -1428,11 +1620,31 @@ const Core = (() => {
       if (e.slowT > 0) e.slowT -= dt;
       const sf = frozen ? 0 : (e.slowT > 0 ? 1 - e.slowF : 1);
       const p = lv.paths[e.path];
-      e.d += e.spd * run.spdMul * sf * dt;
+      let rally = 1;
+      if (rallies) for (const c of rallies) if (c !== e && Math.hypot(c.x - e.x, c.y - e.y) < 1.8) { rally = 1.35; break; }
+      e.rallied = rally > 1;
+      e.d += e.spd * run.spdMul * sf * rally * dt;
+      if (ENEMIES[e.type] && ENEMIES[e.type].cloak) {
+        e.cloakT -= dt;
+        if (e.cloakT <= 0) { e.cloaked = !e.cloaked; e.cloakT = e.cloaked ? 1.2 : 2.8; if (e.cloaked) fx('cloak', e); }
+      }
       if (!frozen) {
-        if (e.type === 'blinker' || (e.type === 'boss' && e.boss.blink)) {
+        if (e.type === 'blinker' || (e.type === 'boss' && e.boss.blink) || e.champ === 'phase') {
           e.blinkT -= dt;
-          if (e.blinkT <= 0) { e.blinkT = e.type === 'boss' ? 4 : 2.6; const fx0 = { x: e.x, y: e.y }; e.d = Math.min(p.len - 0.6, e.d + (e.type === 'boss' ? 1.6 : 1.3)); fx('blink', { from: fx0, e }); }
+          if (e.blinkT <= 0) { e.blinkT = e.type === 'boss' ? 4 : e.champ ? 3.5 : 2.6; const fx0 = { x: e.x, y: e.y }; e.d = Math.min(p.len - 0.6, e.d + (e.type === 'boss' ? 1.6 : 1.3)); fx('blink', { from: fx0, e }); }
+        }
+        if (ENEMIES[e.type] && ENEMIES[e.type].hex && e.d > 0.3) {
+          e.hexT -= dt;
+          if (e.hexT <= 0) {
+            e.hexT = 2.5;
+            let tb = null, bd = 1.7;
+            for (const t of run.towers) { const dd = Math.hypot(t.x - e.x, t.y - e.y); if (dd < bd && t.jam <= 0) { bd = dd; tb = t; } }
+            if (tb) { tb.jam = 1.6; fx('hex', { e, t: tb }); }
+          }
+        }
+        if (e.champ === 'brood') {
+          e.broodT -= dt;
+          if (e.broodT <= 0) { e.broodT = 4.5; for (let g = 0; g < 2; g++) spawn(run, { type: 'swarm', path: e.path }, Math.max(0, e.d - 0.25 * g), 0.8); }
         }
         if (e.type === 'mender') {
           e.healT -= dt;
@@ -1466,14 +1678,14 @@ const Core = (() => {
     for (const t of run.towers) {
       t.recoil = Math.max(0, t.recoil - dt * 6);
       if (t.jam > 0) { t.jam -= dt; continue; }
-      t.cd -= dt;
+      t.cd -= dt * (run.surgeT > 0 ? 2 : 1);
       if (t.cd > 0) continue;
-      const s = t.s;
+      const s = t.s, rng = s.range * (run.darkT > 0 ? 0.67 : 1);
       if (t.type === 'frost') {
         let any = false;
         for (const e of run.enemies) {
           if (e.dead) continue;
-          if (Math.hypot(e.x - t.x, e.y - t.y) <= s.range + e.r * .5 && e.d > 0.2) {
+          if (Math.hypot(e.x - t.x, e.y - t.y) <= rng + e.r * .5 && e.d > 0.2) {
             any = true;
             e.slowF = Math.max(e.slowT > 0 ? e.slowF : 0, e.type === 'boss' ? s.slow * 0.5 : s.slow); e.slowT = s.slowDur;
             hit(run, e, s.dmg, {});
@@ -1482,7 +1694,7 @@ const Core = (() => {
         if (any) { t.cd = 1 / s.rate; fx('pulse', t); }
         continue;
       }
-      const e = findTarget(run, t, s.range);
+      const e = findTarget(run, t, rng);
       if (!e) continue;
       t.angle = Math.atan2(e.y - t.y, e.x - t.x);
       t.cd = 1 / s.rate; t.recoil = 1;
@@ -1501,7 +1713,7 @@ const Core = (() => {
         for (let k = 1; k < s.chains; k++) {
           let nb = null, nd = 1.7;
           for (const o of run.enemies) {
-            if (o.dead || hitList.includes(o)) continue;
+            if (o.dead || o.cloaked || hitList.includes(o)) continue;
             const dd = Math.hypot(o.x - cur.x, o.y - cur.y);
             if (dd < nd) { nd = dd; nb = o; }
           }
@@ -1549,6 +1761,7 @@ const Core = (() => {
     COLS, ROWS, ENEMIES, BOSSES, TOWERS, TOWER_ORDER, ABILITIES, TWISTS, LAYOUTS, OBJECTIVES, MAX_LV,
     hooks, getDaily, getLevel, createRun, step, build, upgrade, sell, sellValue, upgradeCost, towerStats, towerAt, cellFree,
     callWave, zap, useNova, useFreeze, unlocked, abilityUnlocked, tierOf, blockName, blockKind, mutationAt, levelType, budget, pathPos,
+    AFFIXES, isChampLevel, revive,
   };
 })();
 
@@ -1660,7 +1873,7 @@ const Core = (() => {
   /* ---------- State ---------- */
   let run = null, speed = 1, paused = false, selType = 'bolt', selTower = null;
   let endTimer = 0, resultShown = false, assistOn = false, previewLv = null, tut = null;
-  const fxs = { parts: [], rings: [], beams: [], floats: [], banner: null, shake: 0, flash: 0, flashColor: COL.coral, time: 0 };
+  const fxs = { parts: [], rings: [], beams: [], floats: [], calls: [], banner: null, shake: 0, flash: 0, flashColor: COL.coral, time: 0, surge: 0, dark: 0 };
   let W = 0, H = 0, dpr = 1, cell = 40, ox = 0, oy = 0;
 
   /* ---------- Effects ---------- */
@@ -1675,6 +1888,12 @@ const Core = (() => {
   const beam = (pts, color, life, w = 2) => fxs.beams.push({ pts, color, life, max: life, w });
   const float = (x, y, text, color, size = 13) => fxs.floats.push({ x, y, text, color, life: 0.9, max: 0.9, size });
   const shake = (v) => { fxs.shake = Math.max(fxs.shake, v); };
+  // big centred callouts (combos, perfect waves, milestones) that pop in and drift up
+  const callout = (text, color, size = 1, life = 1.2) => { fxs.calls = fxs.calls.filter(c => c.life < c.max - .15 || c.text !== text); fxs.calls.push({ text, color, size, life, max: life }); if (fxs.calls.length > 3) fxs.calls.shift(); };
+  const CONF = ['#3ee6c8', '#ffb23e', '#ff5d73', '#a990ff', '#8fdcff', '#ffd23f'];
+  function confetti(x, y, n, spd = 6) { for (let i = 0; i < n; i++) { const a = -Math.PI / 2 + (Math.random() - .5) * 2.6, v = spd * (.4 + Math.random() * .8); fxs.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1.6 + Math.random() * .8, max: 2.4, color: CONF[i % CONF.length], size: .08 + Math.random() * .06, g: 9 }); } }
+  const COMBO_WORDS = { 5: 'Combo x5', 10: 'Rampage x10', 15: 'Carnage x15', 20: 'Overload x20', 30: 'Annihilation x30', 40: 'Unstoppable x40', 50: 'Shardstorm x50', 75: 'Legendary x75', 100: 'Godlike x100' };
+  const buzz = (ms) => { if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) { /* ignore */ } } };
   const coreXY = () => run ? { x: run.lv.core.c + .5, y: run.lv.core.r + .5 } : { x: 4, y: 11.5 };
 
   C.hooks.fx = (k, d) => {
@@ -1692,7 +1911,9 @@ const Core = (() => {
         const e = d.e, big = e.type === 'boss';
         burst(e.x, e.y, e.color, big ? 70 : 14, big ? 5 : 3, big ? 1 : .5, big ? .12 : .07);
         float(e.x, e.y - .3, '+' + d.rew, COL.amber, big ? 18 : 12);
-        if (big) { shake(16); fxs.flash = .3; fxs.flashColor = '#ffffff'; sfx('bossdie'); } else sfx('pop');
+        if (big) { shake(16); fxs.flash = .3; fxs.flashColor = '#ffffff'; sfx('bossdie'); if (!e.gen) { callout(e.name + ' destroyed!', COL.gold, 1.15, 1.8); confetti(e.x, e.y, 60, 7); buzz([40, 60, 80]); } }
+        else if (e.champ) { shake(9); fxs.flash = .18; fxs.flashColor = C.AFFIXES[e.champ].color; sfx('bossdie'); callout('Champion down!', C.AFFIXES[e.champ].color, 1.05, 1.5); confetti(e.x, e.y, 34, 6); burst(e.x, e.y, COL.gold, 30, 4.5, .8, .1); buzz(50); }
+        else sfx('pop');
         if (e.gilded) { float(e.x, e.y - .8, 'GOLDEN!', COL.gold, 15); burst(e.x, e.y, COL.gold, 24, 4); }
         break;
       }
@@ -1709,8 +1930,22 @@ const Core = (() => {
       case 'jam': float(d.x, d.y - .5, 'JAMMED', COL.muted, 11); break;
       case 'wave': fxs.banner = { text: d.boss ? 'Boss wave' : 'Wave ' + (d.idx + 1), sub: d.total ? (d.idx + 1) + ' of ' + d.total : 'Daily challenge', life: 1.6, max: 1.6, color: d.boss ? COL.coral : COL.text }; sfx('wave'); break;
       case 'waveclear': { const c = coreXY(); float(c.x, c.y - 1, '+' + d.bonus + ' energy', COL.amber, 14); break; }
-      case 'spawn': if (d.type === 'boss' && !d.gen) { fxs.banner = { text: d.name, sub: d.boss.desc, life: 2.4, max: 2.4, color: d.color }; shake(8); sfx('boss'); } break;
-      case 'win': sfx('win'); break;
+      case 'spawn':
+        if (d.type === 'boss' && !d.gen) { fxs.banner = { text: d.name, sub: d.boss.desc, life: 2.4, max: 2.4, color: d.color }; shake(8); sfx('boss'); }
+        else if (d.champ) { const A = C.AFFIXES[d.champ]; fxs.banner = { text: 'Champion: ' + d.name, sub: A.desc, life: 2.2, max: 2.2, color: A.color }; shake(6); sfx('boss'); }
+        break;
+      case 'enrage': fxs.banner = { text: d.name + ' is enraged!', sub: 'It speeds up and calls an escort', life: 2, max: 2, color: COL.coral }; ring(d.x, d.y, d.r, 3.5, .7, COL.coral, 5); burst(d.x, d.y, COL.coral, 40, 5, .8, .1); shake(14); fxs.flash = .3; fxs.flashColor = COL.coral; sfx('boss'); buzz([30, 40, 30]); break;
+      case 'combo': { const w = COMBO_WORDS[d.n] || ('Combo x' + d.n); callout(w, d.n >= 30 ? COL.coral : d.n >= 15 ? COL.violet : d.n >= 10 ? COL.gold : COL.teal, d.n >= 20 ? 1.15 : 1, 1.1); const c = coreXY(); float(c.x, c.y - 1.4, '+' + d.b + ' energy', COL.amber, 13); tone(660 + Math.min(10, d.n / 5) * 80, .12, 'square', .045, 1.5); if (d.n >= 20) shake(5); break; }
+      case 'clutch': float(d.x, d.y - .6, 'CLUTCH! +2', COL.gold, 14); ring(d.x, d.y, .1, 1, .35, COL.gold, 2.5); sfx('crack'); break;
+      case 'perfectwave': callout('Perfect wave! +' + d.extra, COL.teal, 1, 1.4); { const c = coreXY(); ring(c.x, c.y, .3, 3, .6, COL.teal, 3); burst(c.x, c.y, COL.teal, 24, 3.5, .6); } sfx('win'); break;
+      case 'milestone': callout(fmt(d.kills) + ' kills!', COL.gold, 1.1, 1.6); confetti(C.COLS / 2, 4, 40, 6); sfx('up'); break;
+      case 'surge': callout('Power surge!', COL.teal, .95, 1); fxs.surge = 3; for (const t of (run ? run.towers : [])) ring(t.x, t.y, .2, .9, .4, COL.teal, 2); tone(300, .4, 'sawtooth', .04, 3); break;
+      case 'blackout': callout('Blackout!', COL.muted, .95, 1); fxs.dark = 3.5; noise(.5, .07, 300); tone(140, .5, 'sine', .06, .5); break;
+      case 'warp': ring(d.x, d.y, 1.1, .1, .45, '#c39bff', 3); burst(d.x, d.y, '#c39bff', 14, 3, .5); break;
+      case 'hex': beam([{ x: d.e.x, y: d.e.y }, { x: d.t.x, y: d.t.y }], '#ff8fe0', .3, 2.5); float(d.t.x, d.t.y - .5, 'HEXED', '#ff8fe0', 11); tone(500, .15, 'sawtooth', .03, .5); break;
+      case 'cloak': ring(d.x, d.y, d.r + .1, d.r + .6, .3, '#8a7dff', 1.5); break;
+      case 'revive': { const c = coreXY(); ring(c.x, c.y, .3, 14, 1, COL.teal, 8); ring(c.x, c.y, .3, 9, .8, COL.gold, 4); fxs.flash = .35; fxs.flashColor = COL.teal; shake(10); callout('Core restored!', COL.teal, 1.1, 1.8); sfx('nova'); break; }
+      case 'win': sfx('win'); { const c = coreXY(); confetti(c.x, c.y - .5, d.stars === 3 ? 70 : 40, 7); } callout(['', 'Sector held', 'Solid defense', 'Flawless!'][d.stars] || 'Sector held', d.stars === 3 ? COL.gold : COL.teal, 1.15, 1.6); break;
       case 'lose': sfx('lose'); break;
     }
   };
@@ -1720,7 +1955,9 @@ const Core = (() => {
 
   function updateFx(dt) {
     fxs.time += dt;
-    for (const p of fxs.parts) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.92; p.vy *= 0.92; }
+    for (const p of fxs.parts) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.g) { p.vy += p.g * dt; p.vx *= 0.985; } else { p.vx *= 0.92; p.vy *= 0.92; } }
+    for (const c of fxs.calls) c.life -= dt; fxs.calls = fxs.calls.filter(c => c.life > 0);
+    fxs.surge = Math.max(0, fxs.surge - dt); fxs.dark = Math.max(0, fxs.dark - dt);
     fxs.parts = fxs.parts.filter(p => p.life > 0);
     for (const r of fxs.rings) r.life -= dt; fxs.rings = fxs.rings.filter(r => r.life > 0);
     for (const b of fxs.beams) b.life -= dt; fxs.beams = fxs.beams.filter(b => b.life > 0);
@@ -1820,6 +2057,7 @@ const Core = (() => {
 
   function drawTower(t) {
     const X = SX(t.x), Y = SY(t.y), s = cell, col = C.TOWERS[t.type].color;
+    if (run && run.surgeT > 0 && t.jam <= 0) { ctx.fillStyle = alpha(COL.teal, .18 + .12 * Math.sin(fxs.time * 18 + t.id)); ctx.beginPath(); ctx.arc(X, Y, s * .55, 0, Math.PI * 2); ctx.fill(); }
     rr(X - s * .4, Y - s * .4, s * .8, s * .8, s * .18);
     ctx.fillStyle = COL.base; ctx.fill(); ctx.strokeStyle = alpha(col, t === selTower ? 1 : .55); ctx.lineWidth = t === selTower ? 2.5 : 1.5; ctx.stroke();
     for (let i = 0; i < t.lv; i++) { ctx.fillStyle = i < 3 ? col : COL.gold; ctx.beginPath(); ctx.arc(X - (t.lv - 1) * s * .06 + i * s * .12, Y + s * .3, s * .035, 0, Math.PI * 2); ctx.fill(); }
@@ -1857,6 +2095,16 @@ const Core = (() => {
     if (e.y < -1.2) return;
     const fill = e.flash > 0 ? '#ffffff' : e.color;
     ctx.save(); ctx.translate(X, Y);
+    if (e.cloaked) ctx.globalAlpha = .22 + .1 * Math.sin(t * 20);
+    if (e.champ) {
+      const A = C.AFFIXES[e.champ];
+      ctx.fillStyle = alpha(A.color, .18 + .1 * Math.sin(t * 6)); ctx.beginPath(); ctx.arc(0, 0, R * 1.8, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = alpha(A.color, .8); ctx.lineWidth = 2; ctx.setLineDash([4, 4]); ctx.lineDashOffset = -t * 20;
+      ctx.beginPath(); ctx.arc(0, 0, R * 1.45, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      if (e.champ === 'rally') { ctx.strokeStyle = alpha(COL.coral, .25); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, 0, 1.8 * cell, 0, Math.PI * 2); ctx.stroke(); }
+    }
+    if (e.enraged) { ctx.fillStyle = alpha(COL.coral, .2 + .15 * Math.sin(t * 14)); ctx.beginPath(); ctx.arc(0, 0, R * 1.7, 0, Math.PI * 2); ctx.fill(); }
+    if (e.rallied && !e.champ) { ctx.strokeStyle = alpha(COL.coral, .6); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, 0, R + 2.5, 0, Math.PI * 2); ctx.stroke(); }
     if (e.gilded) { ctx.fillStyle = alpha(COL.gold, .25 + .15 * Math.sin(t * 10)); ctx.beginPath(); ctx.arc(0, 0, R * 1.9, 0, Math.PI * 2); ctx.fill(); }
     const ang = Math.atan2(e.dy, e.dx);
     ctx.fillStyle = fill; ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 2;
@@ -1877,6 +2125,14 @@ const Core = (() => {
         ctx.beginPath(); ctx.arc(-R * .35, 0, R * .7, 0, Math.PI * 2); ctx.arc(R * .35, 0, R * .7, 0, Math.PI * 2); ctx.fill(); break;
       case 'jugger':
         poly(8, R, t * .3); ctx.fill(); ctx.lineWidth = 3; ctx.stroke(); ctx.fillStyle = 'rgba(0,0,0,.3)'; poly(8, R * .55, t * .3); ctx.fill(); break;
+      case 'shade':
+        ctx.beginPath(); ctx.moveTo(0, -R * 1.15); ctx.quadraticCurveTo(R * 1.1, -R * .2, R * .75, R); ctx.lineTo(R * .25, R * .6); ctx.lineTo(-R * .25, R); ctx.lineTo(-R * .75, R * .6);
+        ctx.quadraticCurveTo(-R * 1.1, -R * .2, 0, -R * 1.15); ctx.fill();
+        ctx.fillStyle = '#e9e4ff'; ctx.beginPath(); ctx.arc(-R * .3, -R * .25, R * .14, 0, Math.PI * 2); ctx.arc(R * .3, -R * .25, R * .14, 0, Math.PI * 2); ctx.fill(); break;
+      case 'hexer':
+        ctx.rotate(-t * 1.5); poly(6, R * 1.05, 0); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 1.5; ctx.beginPath();
+        for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI * 2; ctx.moveTo(0, 0); ctx.lineTo(Math.cos(a) * R * .8, Math.sin(a) * R * .8); } ctx.stroke(); break;
       case 'boss': {
         ctx.rotate(t * .5);
         ctx.beginPath();
@@ -1892,6 +2148,12 @@ const Core = (() => {
         ctx.fillStyle = 'rgba(0,0,0,.28)'; ctx.beginPath(); ctx.arc(0, 0, R * .45, 0, Math.PI * 2); ctx.fill();
     }
     ctx.restore();
+    if (e.champ) {
+      // crown over the champion
+      const cy = Y - R - 15, cw = Math.max(8, cell * .2);
+      ctx.fillStyle = COL.gold; ctx.beginPath(); ctx.moveTo(X - cw, cy + cw * .5); ctx.lineTo(X - cw, cy - cw * .3); ctx.lineTo(X - cw * .5, cy + cw * .1); ctx.lineTo(X, cy - cw * .6);
+      ctx.lineTo(X + cw * .5, cy + cw * .1); ctx.lineTo(X + cw, cy - cw * .3); ctx.lineTo(X + cw, cy + cw * .5); ctx.closePath(); ctx.fill();
+    }
     if (e.shield > 0) {
       ctx.strokeStyle = alpha(COL.violet, .4 + .5 * (e.shield / Math.max(1, e.maxShield)));
       ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(X, Y, R + 4, 0, Math.PI * 2); ctx.stroke();
@@ -1899,9 +2161,9 @@ const Core = (() => {
     if ((e.slowT > 0 && e.slowF > 0) || (run && run.freezeT > 0)) {
       ctx.strokeStyle = alpha(COL.ice, .85); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(X, Y, R + 1.5, 0, Math.PI * 2); ctx.stroke();
     }
-    const showBar = e.hp < e.maxHp || e.type === 'boss';
+    const showBar = e.hp < e.maxHp || e.type === 'boss' || e.champ;
     if (showBar) {
-      const bw = Math.max(R * 2.2, cell * .55), by = Y - R - 8;
+      const bw = Math.max(R * 2.2, cell * .55), by = Y - R - (e.champ ? 26 : 8);
       ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(X - bw / 2, by, bw, 4);
       const f = Math.max(0, e.hp / e.maxHp);
       ctx.fillStyle = f > .5 ? '#7dffb2' : f > .25 ? COL.amber : COL.coral; ctx.fillRect(X - bw / 2, by, bw * f, 4);
@@ -1977,11 +2239,29 @@ const Core = (() => {
       for (const e of run.enemies) drawEnemy(e);
       drawProjs();
       if (run.freezeT > 0) { ctx.fillStyle = alpha(COL.ice, .08); ctx.fillRect(0, 0, W, H); }
+      if (run.darkT > 0) {
+        const k = Math.min(1, run.darkT * 2, (3.5 - run.darkT) * 4);
+        ctx.fillStyle = `rgba(4,5,14,${.45 * k})`; ctx.fillRect(-20, -20, W + 40, H + 40);
+        for (const t of run.towers) { ctx.fillStyle = alpha(C.TOWERS[t.type].color, .12 * k); ctx.beginPath(); ctx.arc(SX(t.x), SY(t.y), t.s.range * .67 * cell, 0, Math.PI * 2); ctx.fill(); }
+      }
     }
     drawFx();
     drawTutorial();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (fxs.flash > 0) { ctx.fillStyle = alpha(fxs.flashColor, fxs.flash * .5); ctx.fillRect(0, 0, W, H); }
+    if (run && run.surgeT > 0) { const g = .25 + .15 * Math.sin(fxs.time * 12); ctx.strokeStyle = alpha(COL.teal, g); ctx.lineWidth = 6; ctx.strokeRect(3, 3, W - 6, H - 6); }
+    if (run && fxs.calls.length) {
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      fxs.calls.forEach((c, i) => {
+        const age = c.max - c.life, k = c.life / c.max;
+        const pop = age < .12 ? .5 + age / .12 * .65 : age < .24 ? 1.15 - (age - .12) * 1.25 : 1;
+        const a = Math.min(1, k * 4), sz = Math.round(cell * .62 * c.size);
+        ctx.save(); ctx.globalAlpha = a; ctx.translate(W / 2, oy + cell * (2.4 + i * .9) - age * cell * .4); ctx.scale(pop, pop);
+        ctx.font = `700 ${sz}px ${FONT}`; ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(3, sz * .16); ctx.strokeStyle = 'rgba(13,15,30,.85)'; ctx.strokeText(c.text, 0, 0);
+        ctx.fillStyle = c.color; ctx.fillText(c.text, 0, 0); ctx.restore();
+      });
+      ctx.textBaseline = 'alphabetic';
+    }
     if (fxs.banner && run) {
       const b = fxs.banner, k = b.life / b.max, a = Math.min(1, k * 3, (1 - k) * 6);
       ctx.textAlign = 'center';
@@ -2128,7 +2408,7 @@ const Core = (() => {
   function show(id) { for (const s of screens) $(s).hidden = s !== id; if (id) $(id).scrollTop = 0; }
   const starSvg = (on, i = 0) => `<svg viewBox="0 0 24 24" class="${on ? 'on' : ''}" style="animation-delay:${0.15 + i * 0.22}s"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z" fill="${on ? COL.gold : 'none'}" stroke="${on ? COL.gold : '#3a4170'}" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
   const starText = (n) => '★'.repeat(n) + '☆'.repeat(3 - n);
-  const typeChip = (lv) => lv.type === 'boss' ? '<span class="chip boss">Boss sector</span>' : lv.type === 'megaboss' ? '<span class="chip mega">Mega boss</span>' : lv.type === 'breather' ? '<span class="chip breather">Breather · double shards</span>' : '';
+  const typeChip = (lv) => lv.type === 'boss' ? '<span class="chip boss">Boss sector</span>' : lv.type === 'megaboss' ? '<span class="chip mega">Mega boss</span>' : lv.type === 'breather' ? '<span class="chip breather">Breather · double shards</span>' : lv.champion ? '<span class="chip champ">Champion sector</span>' : '';
 
   function openMenu() {
     run = null; paused = false; selectTower(null); stopTutorial();
@@ -2237,7 +2517,8 @@ const Core = (() => {
     const shown = new Set([...lv.newBlocks, lv.mutation]);
     const rest = [...lv.twists.filter(id => !shown.has(id)).map(id => blockCard(id, L, false))];
     const roster = lv.roster.map(id => `<span class="chip" style="box-shadow:inset 3px 0 0 ${C.ENEMIES[id].color}">${C.blockName(id, L)}</span>`).join('');
-    const boss = lv.boss ? `<div class="card" style="border-color:rgba(255,93,115,.5)"><span class="dot" style="background:${lv.boss.color}"></span><div><div class="t">${lv.boss.name}${lv.boss.pass ? ' · pass ' + (lv.boss.pass + 1) : ''}<small>Boss</small></div><p>${lv.boss.desc}</p></div></div>` : '';
+    const boss = lv.boss ? `<div class="card" style="border-color:rgba(255,93,115,.5)"><span class="dot" style="background:${lv.boss.color}"></span><div><div class="t">${lv.boss.name}${lv.boss.pass ? ' · pass ' + (lv.boss.pass + 1) : ''}<small>Boss</small></div><p>${lv.boss.desc} At half health it becomes enraged: it speeds up and calls an escort.</p></div></div>`
+      : lv.champion ? (() => { const A = C.AFFIXES[lv.champion.affix], E = C.ENEMIES[lv.champion.base]; return `<div class="card" style="border-color:${alpha(A.color, .55)}"><span class="dot" style="background:${A.color}"></span><div><div class="t">${A.name} ${E.name}<small>Champion · last wave</small></div><p>An elite ${E.name} with a crown. ${A.desc} Bring it down for a big energy payout.</p></div></div>`; })() : '';
     const tut = L === 1 ? `<div class="howto">
         <div><i style="background:var(--teal)">1</i><span>Build a Needle on a tile next to the road. Invaders walk the road to your core.</span></div>
         <div><i style="background:var(--amber)">2</i><span>Each kill pays energy. Spend it on more towers or upgrades.</span></div>
@@ -2331,6 +2612,9 @@ const Core = (() => {
       const mult = (lv.type === 'breather' ? 2 : 1) * (lv.objective === 'blitz' ? 1.25 : 1) * (lv.objective === 'perfect' ? 1.5 : 1);
       let gain = Math.round([0, 10, 20, 35][run.stars] * (1 + L / 20) * mult);
       if (!first) gain = Math.max(1, Math.round(gain * 0.25));
+      const milestone = first && (L % 25 === 0 || L % 10 === 0);
+      const mileBonus = first && L % 25 === 0 ? L : 0;
+      gain += mileBonus;
       lastGain = gain;
       save.shards += gain;
       save.stars[L] = Math.max(save.stars[L] || 0, run.stars);
@@ -2345,6 +2629,7 @@ const Core = (() => {
       html = `
         <div class="result-head"><div class="eyebrow">Sector ${L} secured</div><h2>${['', 'Held on', 'Solid defense', 'Flawless'][run.stars]}</h2></div>
         <div class="stars">${[1, 2, 3].map(i => starSvg(run.stars >= i, i)).join('')}</div>
+        ${milestone ? `<span class="badge mile">Milestone: sector ${L} cleared${mileBonus ? ' · +' + mileBonus + ' bonus shards' : ''}</span>` : ''}
         <div class="gain" id="rGain" data-tail="${first ? '' : ' (replay)'}">+${gain} shards${first ? '' : ' (replay)'}</div>
         <div id="inkReward"></div>
         <div class="stats">
@@ -2352,6 +2637,7 @@ const Core = (() => {
           <div class="stat"><span class="lbl">Core</span><b>${run.coreHp}/${run.coreMax}</b></div>
           <div class="stat"><span class="lbl">Time</span><b>${Math.round(run.time)}s</b></div>
         </div>
+        <p class="note" style="text-align:center">Best combo x${run.bestCombo} · ${run.perfectWaves} perfect wave${run.perfectWaves === 1 ? '' : 's'}${run.clutch ? ' · ' + run.clutch + ' clutch kill' + (run.clutch === 1 ? '' : 's') : ''}</p>
         <p class="note" style="text-align:center">${run.stars < 3 ? 'Finish with a full core for 3 stars. ' : ''}${teaser}</p>
         <button class="btn primary" id="rNext">Next sector ${L + 1}</button>
         <div class="row"><button class="btn small" id="rShop">Upgrades · ${save.shards}</button><button class="btn small" id="rMenu">Menu</button></div>`;
@@ -2367,6 +2653,7 @@ const Core = (() => {
         <div class="row"><button class="btn small" id="rShop">Upgrades · ${save.shards}</button><button class="btn small" id="rMenu">Menu</button></div>`;
     }
     $('scrResult').innerHTML = html;
+    if (won && (L % 25 === 0 || L % 10 === 0) && L >= save.best) { confetti(C.COLS / 2, C.ROWS * .4, 120, 9); sfx('win'); }
     if (won) $('rNext').addEventListener('click', () => inkBreak(() => openIntro(L + 1)));
     else $('rRetry').addEventListener('click', () => inkBreak(() => openIntro(L)));
     $('rShop').addEventListener('click', () => openShop('result'));
@@ -2397,7 +2684,12 @@ const Core = (() => {
     if (lv.roster.includes('runner') || lv.twists.includes('haste')) tips.push('Fast invaders slip past. A Chill tower early on the road buys your other towers time.');
     if (lv.roster.includes('warded') || lv.twists.includes('shielded')) tips.push('Shields soak damage first. Arc towers skip shields entirely.');
     if (lv.roster.includes('mender')) tips.push('Menders heal the pack. Zap them by hand to bring them down first.');
-    if (lv.boss) tips.push('Save Nova for the boss wave, and upgrade towers near the end of the road.');
+    if (lv.boss) tips.push('Save Nova for the boss wave, and upgrade towers near the end of the road. Bosses enrage at half health, so keep Freeze for that moment.');
+    if (lv.champion) tips.push('The champion leads the last wave. Save Nova or Freeze for it, and zap it by hand when it gets close.');
+    if (lv.roster.includes('shade')) tips.push('Shades fade out of sight. Mortar splash and Chill pulses still hit them, and so do your zaps.');
+    if (lv.roster.includes('hexer')) tips.push('Hexers scramble nearby towers. Put a tower early on the road to kill them before they reach your main line.');
+    if (lv.twists.includes('blackout')) tips.push('Blackouts shrink tower range. Build close to the road so towers still reach it in the dark.');
+    if (lv.twists.includes('warp')) tips.push('Warp gates drop invaders partway down the road. Keep a tower or two near the core.');
     if (r.towers.length && r.towers.every(t => t.lv === 1)) tips.push('Upgrades are cheaper per damage than new towers. Tap a tower to upgrade it.');
     tips.push('Towers placed on the inside of a bend cover the most road.');
     tips.push('Spend shards in Upgrades between sectors. Every rank makes the next try easier.');
@@ -2531,8 +2823,20 @@ const Core = (() => {
   if (window.InkMoney) InkMoney.loaded();
   requestAnimationFrame(frame);
 
+  // Hook for a future "continue" button: brings a just-lost sector back once (half core, invaders pushed back, 3 s freeze).
+  // If the result screen was already shown, the recorded loss is taken back so assist and stats stay right.
+  function reviveRun() {
+    if (!run || run.state !== 'lost' || run.revived) return false;
+    const wasShown = resultShown;
+    if (!C.revive(run)) return false;
+    if (wasShown && !run.daily) { save.losses[run.L] = Math.max(0, (save.losses[run.L] || 1) - 1); persist(); }
+    resultShown = false; endTimer = 0; paused = false; selectTower(null); show(null); hudCache.hCore = null; updateHud();
+    return true;
+  }
+  window.Shardkeep = { revive: reviveRun, canRevive: () => !!run && run.state === 'lost' && !run.revived };
+
   // Test hooks (harmless in normal play)
-  window.__shardkeep = { get run() { return run; }, get tut() { return tut; }, startTutorial, openDailyIntro, todayKey, startRun, openIntro, openMenu, handleTap, finishRun, get save() { return save; }, toCanvas: (x, y) => ({ x: ox + x * cell, y: oy + y * cell }) };
+  window.__shardkeep = { reviveRun, get run() { return run; }, get tut() { return tut; }, startTutorial, openDailyIntro, todayKey, startRun, openIntro, openMenu, handleTap, finishRun, get save() { return save; }, toCanvas: (x, y) => ({ x: ox + x * cell, y: oy + y * cell }) };
 })();
 
 </script>

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<meta name="game-build" content="2026-12-09T22:08:13Z">
+<meta name="game-build" content="2026-12-09T23:52:57Z">
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -86,7 +86,9 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
  *               The app sets window.INK_APP (ink-config.js, made from the app's ads.json) before the game loads.
  *   crazygames  the CrazyGames build (window.INK_PORTAL = 'crazygames', with their SDK). Their ads, no shop link, no purchases.
  *   poki        the Poki build (window.INK_PORTAL = 'poki', with their SDK). Same rules.
- *   web         games.inksparkstudio.com and anywhere else: no ads, no purchases, just the shop link.
+ *   web         games.inksparkstudio.com and anywhere else: the shop link, and once the site's ink-config.js sets
+ *               window.INK_WEB.adsenseClient, Google AdSense game ads (reward videos + a short ad between runs)
+ *               and the supporter-pass code from the InkSpark shop that turns them off.
  * Every call is safe in every place: whatever isn't available simply resolves false or does nothing,
  * so an older app without the ad plugins, or a browser, keeps working exactly as before.
  */
@@ -95,6 +97,8 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
   var Cap = window.Capacitor;
   var native = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
   var APP = window.INK_APP || {};
+  var WEB = window.INK_WEB || {};   // web only (games.inksparkstudio.com): set by the site's ink-config.js
+  var SUP_KEY = 'inkspark-supporter';
   var portal = String(window.INK_PORTAL || '');
   var mode = native ? 'app' : (portal === 'crazygames' || portal === 'poki') ? portal : 'web';
   var SHOP = 'https://inksparkstudio.com/';
@@ -115,7 +119,10 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
     adFree: false, adsReady: false, adLoaded: false, loading: false,
     privacyRequired: false, price: '', canBuy: false, sdk: null, busy: false
   };
-  try { st.adFree = mode === 'app' && localStorage.getItem(AF_KEY) === '1'; } catch (e) {}
+  try {
+    if (mode === 'app') st.adFree = localStorage.getItem(AF_KEY) === '1';
+    if (mode === 'web') st.adFree = !!WEB.adsenseClient && localStorage.getItem(SUP_KEY) === '1';
+  } catch (e) {}
   function changed() { listeners.forEach(function (f) { try { f(api.state()); } catch (e) {} }); }
   function setAdFree(v) {
     st.adFree = !!v;
@@ -244,6 +251,73 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
     });
   }
 
+  /* ---------- Web: Google AdSense game ads (H5 Ad Placement API) ---------- */
+  // Only on the web, and only once INK_WEB.adsenseClient is set. INK_WEB.test shows Google's test ads.
+  var adBreak = null, webPending = null;
+  function startWebAds() {
+    if (mode !== 'web' || !WEB.adsenseClient) return;
+    try {
+      var s = document.createElement('script');
+      s.async = true; s.crossOrigin = 'anonymous';
+      s.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=' + encodeURIComponent(WEB.adsenseClient);
+      if (WEB.test) s.setAttribute('data-adbreak-test', 'on');
+      s.setAttribute('data-ad-frequency-hint', WEB.frequency || '120s');
+      (document.head || document.documentElement).appendChild(s);
+      window.adsbygoogle = window.adsbygoogle || [];
+      adBreak = function (o) { window.adsbygoogle.push(o); };
+      adBreak({ preloadAdBreaks: 'on', sound: 'on', onReady: function () { st.webReady = true; changed(); } });  // this is adConfig
+    } catch (e) { adBreak = null; }
+  }
+  // Ask Google whether a reward video is available now; the button shows only if it is.
+  function prepareWebReward() {
+    if (!adBreak || !st.webReady || st.adFree || st.webRewardFn || st.webAsking) return;
+    st.webAsking = true;
+    adBreak({ type: 'reward', name: 'extra-coins',
+      beforeAd: function () { api.onAdStart && api.onAdStart(); },
+      afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+      beforeReward: function (showAdFn) { st.webRewardFn = showAdFn; changed(); },
+      adDismissed: function () { if (webPending) { webPending(false); webPending = null; } },
+      adViewed: function () { if (webPending) { webPending(true); webPending = null; } },
+      adBreakDone: function () { st.webAsking = false; st.webRewardFn = null; if (webPending) { webPending(false); webPending = null; } changed(); }
+    });
+  }
+  function webReward() {
+    var fn = st.webRewardFn;
+    if (!fn) return Promise.resolve(false);
+    st.webRewardFn = null;
+    return new Promise(function (res) { webPending = res; try { fn(); } catch (e) { webPending = null; res(false); } });
+  }
+  function webBreak() {
+    if (!adBreak || !st.webReady || st.adFree || st.busy) return Promise.resolve();
+    // An unclaimed reward offer is dropped: the player chose to play on instead.
+    st.webRewardFn = null; st.webAsking = false;
+    return new Promise(function (res) {
+      var done = false, started = false;
+      function fin() { if (!done) { done = true; res(); } }
+      adBreak({ type: 'next', name: 'between-runs',
+        beforeAd: function () { started = true; api.onAdStart && api.onAdStart(); },
+        afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+        adBreakDone: fin });
+      setTimeout(function () { if (!started) fin(); }, 1500);  // never hold the player up if no ad comes
+    });
+  }
+  // The $1.99 supporter pass from the InkSpark shop: a code turns off web ads in every game on this site.
+  function sha256hex(text) {
+    if (!(window.crypto && crypto.subtle && window.TextEncoder)) return Promise.resolve('');
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (b) {
+      return Array.prototype.map.call(new Uint8Array(b), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    });
+  }
+  function redeem(code) {
+    var c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!c) return Promise.resolve(false);
+    return sha256hex('inkspark:' + c).then(function (h) {
+      var ok = !!h && (WEB.supporterHashes || []).indexOf(h.slice(0, 20)) >= 0;
+      if (ok) { try { localStorage.setItem(SUP_KEY, '1'); } catch (e) {} st.adFree = true; st.webRewardFn = null; changed(); }
+      return ok;
+    });
+  }
+
   /* ---------- Look ---------- */
   var css = '' +
     '.ink-bar{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px;pointer-events:auto}' +
@@ -303,6 +377,18 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
         r.addEventListener('click', function () { restore().then(function (own) { toastMsg(own ? 'Ad-free pass restored.' : 'No Ad-free pass found on this Google account.'); }); });
         bar.appendChild(r);
       }
+      if (mode === 'web' && WEB.adsenseClient && !st.adFree && (WEB.supporterHashes || []).length) {
+        if (WEB.supporterUrl) {
+          var g = document.createElement('a'); g.className = 'ink-pill'; g.href = WEB.supporterUrl; g.target = '_blank'; g.rel = 'noopener';
+          g.textContent = 'No ads: supporter pass'; bar.appendChild(g);
+        }
+        var c = document.createElement('button'); c.type = 'button'; c.className = 'ink-pill'; c.textContent = 'I have a code';
+        c.addEventListener('click', function () {
+          var code = window.prompt('Enter your InkSpark supporter code');
+          if (code) redeem(code).then(function (ok) { toastMsg(ok ? 'Supporter pass on. No more ads here. Thank you!' : 'That code didn\'t work. Check it and try again.'); });
+        });
+        bar.appendChild(c);
+      }
       if (mode === 'app' && st.privacyRequired && AdMob) {
         var p = document.createElement('button'); p.type = 'button'; p.className = 'ink-pill'; p.textContent = 'Privacy choices';
         p.addEventListener('click', function () { AdMob.showPrivacyOptionsForm().catch(function () {}); });
@@ -327,7 +413,7 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
       btn.innerHTML = st.adFree ? 'Double it: +' + amount + ' ' + unit
         : '<span class="ink-play"></span>Watch a video: +' + amount + ' ' + unit;
     }
-    function sync() { if (!used) { btn.hidden = !(amount > 0 && api.canReward()); label(); } }
+    function sync() { if (!used) { if (mode === 'web' && !st.busy) prepareWebReward(); btn.hidden = !(amount > 0 && api.canReward()); label(); } }
     btn.onclick = function () {
       if (used || st.busy) return;
       st.busy = true; btn.disabled = true;
@@ -356,24 +442,28 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
     version: 1,
     mode: mode,
     init: function (o) { for (var k in o) cfg[k] = o[k]; return api; },
-    state: function () { return { mode: mode, adFree: st.adFree, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
+    state: function () { return { mode: mode, adFree: st.adFree, webReady: !!st.webReady, webReward: !!st.webRewardFn, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
     onChange: function (f) { listeners.push(f); },
     /* true when a reward can be given now (ad-free pass, a ready ad network, or a portal SDK). */
     canReward: function () {
       if (mode === 'app') return st.adFree || (!!AdMob && st.adsReady);
       if (mode === 'crazygames' || mode === 'poki') return st.adsReady;
+      if (mode === 'web') return st.adFree || !!st.webRewardFn;
       return false;
     },
     reward: function () {
       if (mode === 'app') return st.adFree ? Promise.resolve(true) : appReward();
       if (mode === 'crazygames' || mode === 'poki') return portalAd('rewarded').then(function (ok) { if (ok) watchedReward = true; return ok; });
+      if (mode === 'web') return st.adFree ? Promise.resolve(true) : webReward().then(function (ok) { if (ok) watchedReward = true; return ok; });
       return Promise.resolve(false);
     },
-    /* Call between runs ("play again"). Portals may show an ad here (they decide how often); the app and web never do. */
+    /* Call between runs ("play again"). Portals and the website (once AdSense is on) may show an ad here; Google and the
+       portals decide how often. The app never does, and supporters never see one. */
     breakTime: function () {
       // A portal never gets a break ad right after the player chose a reward video on the same screen.
       if (watchedReward) { watchedReward = false; return Promise.resolve(); }
       if (mode === 'crazygames' || mode === 'poki') return portalAd('break').then(function () {});
+      if (mode === 'web') return webBreak();
       return Promise.resolve();
     },
     gameplayStart: function () { watchedReward = false; gameplay(true); },
@@ -384,6 +474,7 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
         try { if (mode === 'poki') PokiSDK.gameLoadingFinished(); if (mode === 'crazygames') CrazyGames.SDK.game.loadingStop(); } catch (e) {}
       });
     },
+    redeem: redeem,
     shopLinks: function () { return mode === 'app' || mode === 'web'; },
     shopUrl: shopUrl,
     openShop: openShop,
@@ -398,7 +489,8 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
   window.InkMoney = api;
 
   if (mode === 'app') { startAds(); startBilling(); }
-  else if (mode !== 'web') startPortal();
+  else if (mode === 'web') startWebAds();
+  else startPortal();
 })();
 
 </script>
@@ -471,7 +563,7 @@ html, body { margin: 0; padding: 0; background: #0d2a3a; overscroll-behavior: no
 
 <script id="core">
 var Core = (function(){
-  var PR = 16, PI = Math.PI;
+  var PR = 16, PI = Math.PI, D = 330;
   function mkRand(seed){ var s = (seed >>> 0) || 1; return function(){ s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
   function params(level){
     var t = (Math.max(1, Math.min(10, level)) - 1)/9;
@@ -482,44 +574,91 @@ var Core = (function(){
     {at:0, name:"Bubble Lab"}, {at:120, name:"Coral Shallows"}, {at:280, name:"Neon Hive"}, {at:480, name:"Frost Dome"},
     {at:720, name:"Magma Vents"}, {at:1000, name:"Moon Garden"}, {at:1350, name:"Prism Storm"}, {at:1800, name:"Final Pulse"}
   ];
+  var BIGS = ["wave", "boss", "rush"], BIGN = {wave: "SWARM RING", boss: "MEGA DRONE", rush: "DRONE RUSH"};
   function worldIndex(s){ var i = 0; while (i+1 < WORLDS.length && s >= WORLDS[i+1].at) i++; if (s >= 2300) i = WORLDS.length - 1 - (Math.floor((s-2300)/450) % 3); return i; }
   function baseV(run){ return run.p.v0*(1 + 0.7*(1 - Math.exp(-run.gt/40)) + run.gt/200); }
   function createRun(opts){
     opts = opts || {};
-    var p = params(opts.level || 5);
-    var run = { p: p, rand: mkRand(opts.seed || (Date.now() & 0xffffffff)), time: 0, gt: 0, objs: [], rings: [], charge: p.charges, rc: 0,
+    var p = params(opts.level || 5), R = mkRand(opts.seed || (Date.now() & 0xffffffff));
+    var run = { p: p, rand: R, time: 0, gt: 0, objs: [], rings: [], charge: p.charges, rc: 0,
       nextSpawn: 1.2, nextPow: 10, alive: true, deadT: 0, bonus: 0, coins: 0, score: 0, combo: 0, comboT: 0, best: 0, near: 0, pops: 0,
-      bubble: false, inv: 0, magnet: 0, dbl: 0, slow: 0, events: [], uid: 0, lastAng: -PI/2 };
+      bubble: false, inv: 0, magnet: 0, dbl: 0, slow: 0, events: [], uid: 0, lastAng: -PI/2,
+      bigAt: 26 + R()*6, bigN: 0, big: null, lm: 1, wi: 0, revives: 0 };
     for (var i = 0; i < 3; i++) add(run, {k: "coin", a: -PI/2 + (i - 1)*0.5, d: 95, v: 8, sz: 9});
     return run;
   }
   function add(run, o){ o.id = ++run.uid; run.objs.push(o); return o; }
   function pick(R, list){ var tot = 0, i; for (i = 0; i < list.length; i++) tot += list[i][1]; var x = R()*tot; for (i = 0; i < list.length; i++){ x -= list[i][1]; if (x <= 0) return list[i][0]; } return list[0][0]; }
-  function spawn(run){
-    var R = run.rand, p = run.p, gt = run.gt, rf = p.rf, v = baseV(run), D = 330;
-    var opts = [["drone", 4]];
-    if (gt > 7*rf) opts.push(["zip", 1.6]);
-    if (gt > 13*rf) opts.push(["armor", 1.3]);
-    if (gt > 19*rf) opts.push(["split", 1.3]);
-    if (gt > 26*rf) opts.push(["swarm", 1.1]);
-    var kind = pick(R, opts), a = R()*PI*2;
+  function isThreat(o){ return o.k !== "coin" && o.k !== "pow"; }
+  // ghosts can only be popped while solid
+  function solid(run, o, ahead){ return o.k !== "ghost" || Math.sin((run.gt + (ahead || 0))*4.2 + o.id) > -0.35; }
+  function spawnOne(run, kind, a, v){
     if (kind === "drone") add(run, {k: "drone", a: a, d: D, v: v, sz: 11});
     else if (kind === "zip") add(run, {k: "zip", a: a, d: D + 60, v: v*2.1, sz: 9});
     else if (kind === "armor") add(run, {k: "armor", a: a, d: D, v: v*0.8, sz: 14, hp: 2});
     else if (kind === "split") add(run, {k: "split", a: a, d: D, v: v*0.9, sz: 13});
+    else if (kind === "dasher") add(run, {k: "dasher", a: a, d: D, v: v*0.9, v0: v*0.9, sz: 11, st: 0});
+    else if (kind === "ghost") add(run, {k: "ghost", a: a, d: D, v: v*0.8, sz: 12});
     else { for (var i = 0; i < 4; i++) add(run, {k: "mini", a: a + (i - 1.5)*0.16, d: D + (i % 2)*16, v: v*1.05, sz: 7}); }
+  }
+  function startBig(run){
+    var R = run.rand, k = BIGS[run.bigN % BIGS.length], v = baseV(run), i, a0 = R()*PI*2;
+    run.big = {k: k, name: BIGN[k], t: 0, go: false, warn: 2.3};
+    run.bigN++; run.charge = run.p.charges; run.rc = 0;
+    ev(run, "warn", null, {name: run.big.name, k: k});
+    if (k === "wave"){
+      var n = 9 + Math.min(3, run.bigN >> 1);
+      for (i = 0; i < n; i++) add(run, {k: "mini", a: a0 + i*2*PI/n, d: D + v*2.3, v: v*1.05, sz: 7, ev: 1});
+      for (i = 0; i < 6; i++) add(run, {k: "drone", a: a0 + PI/6 + i*PI/3, d: D + v*4.6, v: v, sz: 11, ev: 1});
+      for (i = 0; i < 4; i++) add(run, {k: "coin", a: a0 + i*PI/2 + PI/4, d: D + v*1.6 + 60, v: 30 + v*0.3, sz: 9});
+      run.big.dur = 9;
+    } else if (k === "boss"){
+      add(run, {k: "boss", a: a0, d: D, v: 36 + run.p.level*1.5, sz: 30, hp: 5 + Math.min(3, run.bigN >> 1), max: 5 + Math.min(3, run.bigN >> 1), ev: 1});
+      run.big.dur = 26;
+    } else run.big.dur = 9.3;
+    run.nextSpawn = run.gt + (k === "rush" ? 1.6 : 1.3);
+  }
+  function spawn(run){
+    var R = run.rand, p = run.p, gt = run.gt, rf = p.rf, v = baseV(run), rush = run.big && run.big.k === "rush" && run.big.t > run.big.warn;
+    if (!run.big && gt >= run.bigAt){ startBig(run); return; }
+    var opts = [["drone", 4]];
+    if (rush) opts = [["drone", 4], ["zip", 2]];
+    else {
+      if (gt > 7*rf) opts.push(["zip", 1.6]);
+      if (gt > 13*rf) opts.push(["armor", 1.3]);
+      if (gt > 19*rf) opts.push(["split", 1.3]);
+      if (gt > 26*rf) opts.push(["swarm", 1.1]);
+      if (gt > 36*rf) opts.push(["dasher", 1.2]);
+      if (gt > 46*rf) opts.push(["ghost", 1.1]);
+    }
+    var kind = pick(R, opts), a = R()*PI*2;
+    spawnOne(run, kind, a, v);
     var gap = Math.max(p.gapMin, p.gap0 - gt*0.02)*(0.8 + R()*0.4);
     if (kind === "armor" || kind === "swarm") gap += 0.35;
+    if (rush) gap = 0.36 + R()*0.12 - (p.level - 1)*0.006;
+    if (run.big && run.big.k === "boss") gap *= 1.7;
     // treats float in slowly
     if (gt > run.nextPow){ run.nextPow = gt + 11 + R()*5; var ty = ["shield", "magnet", "double", "slow"]; add(run, {k: "pow", t: ty[Math.floor(R()*4)], a: R()*PI*2, d: D, v: 30, sz: 13}); }
-    else if (R() < 0.45){ var ca = R()*PI*2, n = 1 + Math.floor(R()*3); for (var j = 0; j < n; j++) add(run, {k: "coin", a: ca + j*0.2, d: D + j*20, v: 30, sz: 9}); }
+    else if (R() < (rush ? 0.6 : 0.45)){ var ca = R()*PI*2, n = 1 + Math.floor(R()*3); for (var j = 0; j < n; j++) add(run, {k: "coin", a: ca + j*0.2, d: D + j*20, v: 30, sz: 9}); }
     run.nextSpawn = gt + gap;
   }
   function ev(run, t, o, extra){ var e = {t: t, a: o ? o.a : 0, d: o ? o.d : 0}; if (extra) for (var k in extra) e[k] = extra[k]; run.events.push(e); }
   function mult(run){ return 1 + Math.min(4, Math.floor(run.combo/8)); }
+  function bump(run){ run.combo += 1; run.comboT = 2.6; if (run.combo > run.best) run.best = run.combo; var m = mult(run); if (m > run.lm){ run.lm = m; ev(run, "mult", null, {m: m}); } }
   function pulse(run){
     if (!run.alive || run.charge < 1) { if (run.alive) ev(run, "empty", null); return false; }
     run.charge -= 1; run.rings.push({r: PR, hits: 0, id: ++run.uid}); ev(run, "pulse", null); return true;
+  }
+  function endBig(run, bb, extra){ run.bonus += bb; ev(run, "bigEnd", null, Object.assign({b: bb, k: run.big.k}, extra || {})); run.big = null; run.bigAt = run.gt + 22 + run.rand()*7; run.nextSpawn = Math.min(run.nextSpawn, run.gt + 0.8); }
+  function bigTick(run, dt){
+    var b = run.big; if (!b) return;
+    b.t += dt;
+    if (!b.go && b.t >= b.warn){ b.go = true; ev(run, "bigGo", null, {k: b.k}); }
+    var bb = 30 + run.bigN*10, left = 0, i;
+    for (i = 0; i < run.objs.length; i++) if (run.objs[i].ev && !run.objs[i].dead) left++;
+    if (b.k === "boss"){ if (left === 0 && b.t > 1) endBig(run, bb + 50, {boss: 1}); else if (b.t > b.dur){ run.objs = run.objs.filter(function(o){ return o.k !== "boss"; }); endBig(run, 0, {fled: 1}); } }
+    else if (b.k === "wave"){ if (b.t > 3 && left === 0) endBig(run, bb, {clear: 1}); else if (b.t > b.dur) endBig(run, bb); }
+    else if (b.t > b.dur) endBig(run, bb);
   }
   function step(run, dt){
     if (!run.alive){ run.deadT += dt; return; }
@@ -527,9 +666,10 @@ var Core = (function(){
     var sf = run.slow > 0 ? 0.5 : 1, gdt = dt*sf, p = run.p;
     run.gt += gdt;
     run.inv = Math.max(0, run.inv - dt); run.magnet = Math.max(0, run.magnet - dt); run.dbl = Math.max(0, run.dbl - dt); run.slow = Math.max(0, run.slow - dt);
-    if (run.comboT > 0){ run.comboT -= dt; if (run.comboT <= 0) run.combo = 0; }
+    if (run.comboT > 0){ run.comboT -= dt; if (run.comboT <= 0){ run.combo = 0; run.lm = 1; } }
     if (run.charge < p.charges){ run.rc += dt; if (run.rc >= p.recharge){ run.rc = 0; run.charge += 1; ev(run, "charge", null); } } else run.rc = 0;
     while (run.gt >= run.nextSpawn) spawn(run);
+    bigTick(run, gdt);
     // rings
     var rings = [];
     for (var j = 0; j < run.rings.length; j++){
@@ -540,14 +680,21 @@ var Core = (function(){
         if (o.d + o.sz >= r0 && o.d - o.sz <= g.r + 4){
           if (o.k === "coin" || o.k === "pow"){ o.dead = true; collect(run, o); continue; }
           if (o.hitBy === g.id) continue;
+          if (!solid(run, o)){ if (!o.phT || o.phT !== g.id){ o.phT = g.id; ev(run, "phase", o); } continue; }
           o.hitBy = g.id; g.hits++;
           if (o.k === "armor" && o.hp > 1){ o.hp--; o.d += 70; ev(run, "clang", o); continue; }
+          if (o.k === "boss" && o.hp > 1){
+            o.hp--; o.d = Math.min(D + 40, o.d + 60); bump(run); var hb = 8*mult(run); run.bonus += hb; ev(run, "bossHit", o, {b: hb, hp: o.hp});
+            for (var s2 = -1; s2 <= 1; s2 += 2) add(run, {k: "mini", a: o.a + s2*0.55, d: o.d + 30, v: baseV(run)*0.95, sz: 7, hitBy: g.id});
+            continue;
+          }
           o.dead = true; run.pops++;
-          run.combo += 1; run.comboT = 2.6; if (run.combo > run.best) run.best = run.combo;
-          var b = (o.k === "armor" ? 12 : o.k === "mini" ? 4 : 6)*mult(run);
+          bump(run);
+          var b = (o.k === "armor" || o.k === "ghost" ? 12 : o.k === "dasher" ? 10 : o.k === "mini" ? 4 : o.k === "boss" ? 40 : 6)*mult(run);
           if (o.d < 48){ run.near++; b += 10*mult(run); ev(run, "close", o, {b: b}); } else ev(run, "pop", o, {b: b, k: o.k});
           run.bonus += b;
           if (o.k === "split"){ for (var s = -1; s <= 1; s += 2) add(run, {k: "mini", a: o.a + s*0.7, d: o.d + 150, v: o.v*1.1, sz: 7, hitBy: g.id}); }
+          if (o.k === "boss"){ ev(run, "bossDown", o, {b: b}); for (var q = 0; q < 6; q++) add(run, {k: "coin", a: o.a + q*PI/3, d: Math.max(60, o.d), v: 30, sz: 9}); }
         }
       }
       if (g.r < max) rings.push(g); else if (g.hits === 0){ ev(run, "whiff", null); if (run.combo > 2) run.combo = Math.floor(run.combo/2); }
@@ -557,26 +704,44 @@ var Core = (function(){
     var keep = [];
     for (var i2 = 0; i2 < run.objs.length; i2++){
       var o2 = run.objs[i2]; if (o2.dead) continue;
+      if (o2.k === "dasher"){
+        if (o2.st === 0 && o2.d <= 178){ o2.st = 1; o2.w = 0.8; o2.v = 0; ev(run, "charge2", o2); }
+        else if (o2.st === 1){ o2.w -= gdt; if (o2.w <= 0){ o2.st = 2; o2.v = o2.v0*2.7; ev(run, "dash", o2); } }
+      }
       var vv = o2.v;
       if ((o2.k === "coin" || o2.k === "pow") && run.magnet > 0) vv = 120;
       o2.d -= vv*gdt;
       if (o2.k === "zip") o2.a += Math.sin(run.gt*6 + o2.id)*0.6*gdt;
+      if (o2.k === "boss") o2.a += Math.sin(run.gt*0.8)*0.25*gdt;
       if (o2.d <= PR + o2.sz*0.7){
         if (o2.k === "coin" || o2.k === "pow"){ collect(run, o2); continue; }
-        if (run.inv > 0){ ev(run, "fizz", o2); continue; }
-        if (run.bubble){ run.bubble = false; run.inv = 1.2; ev(run, "bubble", o2); continue; }
+        if (run.inv > 0){ if (o2.k === "boss"){ o2.d += 120; keep.push(o2); continue; } ev(run, "fizz", o2); continue; }
+        if (run.bubble){ run.bubble = false; run.inv = 1.2; if (o2.k === "boss"){ o2.d += 120; keep.push(o2); ev(run, "bubble", o2); continue; } ev(run, "bubble", o2); continue; }
         run.alive = false; run.deadT = 0; ev(run, "crash", o2, {k: o2.k}); run.score = Math.floor(run.time*2) + run.bonus; return;
       }
       keep.push(o2);
     }
     run.objs = keep;
     run.score = Math.floor(run.time*2) + run.bonus;
+    var wi = worldIndex(run.score);
+    if (wi !== run.wi){ run.wi = wi; var wc = 3*(run.dbl > 0 ? 2 : 1); run.coins += wc; ev(run, "world", null, {i: wi, n: wc}); }
   }
   function collect(run, o){
     if (o.k === "coin"){ var c = run.dbl > 0 ? 2 : 1; run.coins += c; run.bonus += 2; ev(run, "coin", o, {n: c}); }
     else { if (o.t === "shield") run.bubble = true; else if (o.t === "magnet") run.magnet = 9; else if (o.t === "double") run.dbl = 10; else run.slow = 5; ev(run, "pow", o, {p: o.t}); }
   }
-  return { PR: PR, params: params, createRun: createRun, step: step, pulse: pulse, mult: mult, WORLDS: WORLDS, worldIndex: worldIndex };
+  // continue hook: bring a dead run back, clear drones near the critter, ~2s of safety, keep score and coins
+  function revive(run){
+    if (run.alive) return run;
+    run.alive = true; run.deadT = 0; run.inv = 2.2; run.revives++; run.events.length = 0;
+    run.charge = run.p.charges; run.rc = 0;
+    run.objs = run.objs.filter(function(o){ return !isThreat(o) || o.k === "boss" || o.d > 240; });
+    for (var i = 0; i < run.objs.length; i++){ var o = run.objs[i]; if (isThreat(o)){ o.d = Math.max(o.d + 120, o.k === "boss" ? D : 0); if (o.k === "dasher"){ o.st = 0; o.v = o.v0; } } }
+    run.nextSpawn = Math.max(run.nextSpawn, run.gt + 1.5);
+    ev(run, "revive", null);
+    return run;
+  }
+  return { PR: PR, params: params, createRun: createRun, step: step, pulse: pulse, mult: mult, solid: solid, revive: revive, isThreat: isThreat, WORLDS: WORLDS, worldIndex: worldIndex };
 })();
 
 if (typeof module !== "undefined") module.exports = Core;
@@ -629,7 +794,11 @@ const PAL = [
 ];
 const POWC = {shield:"#9ff5c9", magnet:"#ff6b8a", double:"#ffd447", slow:"#b48cff"};
 const POWN = {shield:"Bubble", magnet:"Magnet", double:"Double coins", slow:"Slow-mo"};
-const DC = {drone:"#ff5a5a", zip:"#ffd23a", armor:"#9aa4b8", split:"#5ad66a", mini:"#ff7ad0"};
+const DC = {drone:"#ff5a5a", zip:"#ffd23a", armor:"#9aa4b8", split:"#5ad66a", mini:"#ff7ad0", dasher:"#ff9a3a", ghost:"#c8d8ff", boss:"#ff3a6a"};
+const FONT = '"Baloo 2", sans-serif';
+let warnT = 0, warnS = "", multT = 0, multS = "", worldT = 0, worldS = "", tintT = 0, curRun = null;
+function confetti(x, y, n){ const cols = ["#ff7a3d", "#ffd447", "#9ff5c9", "#ff6a9a", "#7cc7ff", "#ffffff"]; for (let i = 0; i < n; i++){ const a = Math.random()*PI*2, s = 120 + Math.random()*260; FX.parts.push({x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s - 80, life: 0.9 + Math.random()*0.6, t: 0, col: cols[i % cols.length], kind: i % 3 ? "dot" : "star", sz: 3 + Math.random()*3}); } }
+function bigText(c, s, y, col, size, a){ c.save(); c.globalAlpha = a; c.textAlign = "center"; c.textBaseline = "middle"; c.font = "800 " + size + "px " + FONT; c.fillStyle = "rgba(0,0,0,.45)"; c.fillText(s, FX.W/2, y + 3); c.fillStyle = col; c.fillText(s, FX.W/2, y); c.restore(); }
 let K = 1, CX = 0, CY = 0, palFrom = PAL[0], palTo = PAL[0], palMix = 1;
 function curPal(){ if (palMix >= 1) return palTo; const o = {}; for (const k in palTo) o[k] = lerpCol(palFrom[k], palTo[k], palMix); return o; }
 function drawCritter(c, x, y, k, eq, t, blink){
@@ -654,9 +823,16 @@ function drawCritter(c, x, y, k, eq, t, blink){
 function drawDrone(c, o, x, y, t){
   const s = o.sz*K, col = DC[o.k];
   c.save(); c.translate(x, y);
+  if (o.k === "ghost" && curRun && !Core.solid(curRun, o)) c.globalAlpha = 0.28;
+  if (o.k === "dasher" && o.st === 1){ c.fillStyle = "rgba(255,154,58," + (0.3 + 0.3*Math.sin(t*30)) + ")"; c.beginPath(); c.arc(0, 0, s*2.1, 0, 7); c.fill(); }
+  if (o.k === "dasher" && o.st === 2){ c.strokeStyle = "rgba(255,154,58,.6)"; c.lineWidth = s*1.4; c.lineCap = "round"; c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.cos(o.a)*s*4, Math.sin(o.a)*s*4); c.stroke(); c.lineCap = "butt"; }
+  if (o.k === "boss"){ c.fillStyle = "rgba(255,58,106,.22)"; c.beginPath(); c.arc(0, 0, s*1.45, 0, 7); c.fill(); for (let i = 0; i < 8; i++){ const a = i*PI/4 + t*1.5; c.fillStyle = "#7a1a3a"; c.beginPath(); c.arc(Math.cos(a)*s*1.08, Math.sin(a)*s*1.08, s*0.16, 0, 7); c.fill(); } }
   if (o.k === "zip"){ c.rotate(o.a + PI); c.fillStyle = col; c.beginPath(); c.moveTo(s*1.4, 0); c.lineTo(-s, -s); c.lineTo(-s*0.4, 0); c.lineTo(-s, s); c.closePath(); c.fill(); c.restore(); return; }
   if (o.k === "armor"){ c.fillStyle = o.hp > 1 ? col : "#ff8a5a"; c.beginPath(); for (let i = 0; i < 6; i++){ const a = i*PI/3 + t; i ? c.lineTo(Math.cos(a)*s, Math.sin(a)*s) : c.moveTo(Math.cos(a)*s, Math.sin(a)*s); } c.closePath(); c.fill(); c.strokeStyle = "#e6ecf6"; c.lineWidth = 2*K; c.stroke(); }
+  else if (o.k === "ghost"){ c.fillStyle = col; c.beginPath(); c.arc(0, -s*0.15, s, PI, 0); c.lineTo(s, s*0.8); for (let i = 0; i < 4; i++) c.quadraticCurveTo(s - (i + 0.5)*s/2, s*(i % 2 ? 1.2 : 0.5), s - (i + 1)*s/2, s*0.8); c.closePath(); c.fill(); }
   else { c.fillStyle = col; c.beginPath(); c.arc(0, 0, s, 0, 7); c.fill(); }
+  if (o.k === "dasher"){ c.fillStyle = "#7a3a0a"; c.beginPath(); c.moveTo(-s*0.9, -s*0.5); c.lineTo(-s*0.2, -s*0.25); c.lineTo(-s*0.9, -s*0.05); c.moveTo(s*0.9, -s*0.5); c.lineTo(s*0.2, -s*0.25); c.lineTo(s*0.9, -s*0.05); c.fill(); }
+  if (o.k === "boss"){ for (let i = 0; i < o.max; i++){ c.fillStyle = i < o.hp ? "#ffd447" : "rgba(255,255,255,.3)"; c.beginPath(); c.arc((i - (o.max - 1)/2)*s*0.28, s*0.62, s*0.1, 0, 7); c.fill(); } }
   if (o.k === "drone"){ c.strokeStyle = "#ffd0d0"; c.lineWidth = 2*K; const a = t*20; c.beginPath(); c.moveTo(Math.cos(a)*s*1.4, -s*0.9 + Math.sin(a)*2); c.lineTo(-Math.cos(a)*s*1.4, -s*0.9 - Math.sin(a)*2); c.stroke(); }
   if (o.k === "split"){ c.strokeStyle = "#1a5a2a"; c.lineWidth = 1.5*K; c.beginPath(); c.moveTo(0, -s); c.lineTo(-s*0.2, 0); c.lineTo(s*0.2, s*0.4); c.lineTo(0, s); c.stroke(); }
   c.fillStyle = "#fff"; c.beginPath(); c.arc(-s*0.32, -s*0.1, s*0.28, 0, 7); c.arc(s*0.32, -s*0.1, s*0.28, 0, 7); c.fill();
@@ -694,11 +870,12 @@ const G = {
   down(run){ Core.pulse(run); },
   key(run, k, down){ if (down && (k === " " || k === "Enter" || k === "ArrowUp")) Core.pulse(run); },
   control(){ return null; },
-  autopilot(run){ for (const o of run.objs){ if (o.k !== "coin" && o.k !== "pow" && o.d < 60 + o.v*0.4){ Core.pulse(run); break; } } return null; },
+  autopilot(run){ if (run.charge < 1) return null; for (const o of run.objs){ if (Core.isThreat(o) && Core.solid(run, o, 0.15) && o.d < 60 + o.v*0.4 + (o.sz > 20 ? o.sz : 0)){ Core.pulse(run); break; } } return null; },
+  reset(){ warnT = 0; multT = 0; worldT = 0; tintT = 0; },
   powers(r){ const p = []; if (r.bubble) p.push(["Bubble", POWC.shield]); if (r.magnet > 0) p.push(["Magnet " + Math.ceil(r.magnet), POWC.magnet]); if (r.dbl > 0) p.push(["x2 coins " + Math.ceil(r.dbl), POWC.double]); if (r.slow > 0) p.push(["Slow-mo " + Math.ceil(r.slow), POWC.slow]); return p; },
   world(i, demo){ if (demo){ palTo = PAL[0]; palMix = 1; return; } palFrom = curPal(); palTo = PAL[i % PAL.length]; palMix = 0; },
   draw(c, r, t, dt, eq, demo){
-    palMix = Math.min(1, palMix + dt/1.2);
+    palMix = Math.min(1, palMix + dt/1.2); curRun = r;
     const P = curPal(), W = FX.W, H = FX.H, col = G.find("color", eq.color);
     const g = c.createRadialGradient(CX, CY, 10, CX, CY, Math.max(W, H)*0.8); g.addColorStop(0, P.bg1); g.addColorStop(1, P.bg2);
     c.fillStyle = g; c.fillRect(0, 0, W, H);
@@ -738,7 +915,22 @@ const G = {
         c.fillStyle = full ? col.c : "rgba(255,255,255,.5)"; c.beginPath(); full ? c.arc(px, py, 4*K, 0, 7) : (c.moveTo(px, py), c.arc(px, py, 4*K, -PI/2, -PI/2 + part*PI*2)); c.fill();
       }
       if (r.bubble){ c.strokeStyle = "rgba(159,245,201,.85)"; c.lineWidth = 3*K; c.beginPath(); c.arc(CX, CY, 26*K, 0, 7); c.stroke(); }
+      if (r.inv > 0 && r.revives){ c.strokeStyle = "rgba(255,255,255,.6)"; c.lineWidth = 3*K; c.beginPath(); c.arc(CX, CY, (34 + Math.sin(t*12)*4)*K, 0, 7); c.stroke(); }
     }
+    if (demo) return;
+    if (r.big || tintT > 0){ tintT = r.big ? Math.min(1, tintT + dt*2) : Math.max(0, tintT - dt); const vg = c.createRadialGradient(CX, CY, Math.min(W, H)*0.3, CX, CY, Math.max(W, H)*0.75); vg.addColorStop(0, "rgba(255,122,61,0)"); vg.addColorStop(1, "rgba(255,90,60," + (0.2 + 0.1*Math.sin(t*6))*tintT + ")"); c.fillStyle = vg; c.fillRect(0, 0, W, H); }
+    const fsB = Math.max(22, Math.min(34, W/13));
+    if (warnT > 0){ warnT -= dt; const a = Math.min(1, warnT*2)*(0.6 + 0.4*Math.abs(Math.sin(t*8))); bigText(c, "WARNING", H*0.3 - fsB, "#ffd447", fsB*0.7, a); bigText(c, warnS, H*0.3, "#ff7a3d", fsB, a); }
+    if (r.big && r.big.go){
+      const bw = Math.min(240*K, W*0.6), bx = (W - bw)/2, by = H*0.135, boss = r.objs.find(o => o.k === "boss");
+      let frac = 0, label = "";
+      if (r.big.k === "boss" && boss){ frac = boss.hp/boss.max; label = "MEGA DRONE"; }
+      else if (r.big.k === "rush"){ frac = Math.max(0, 1 - r.big.t/r.big.dur); label = "RUSH"; }
+      else if (r.big.k === "wave"){ const left = r.objs.filter(o => o.ev).length; frac = left/15; label = "SWARM " + left; }
+      if (label){ c.fillStyle = "rgba(0,0,0,.4)"; rr(c, bx, by, bw, 9*K, 4*K); c.fill(); c.fillStyle = "#ff7a3d"; rr(c, bx, by, bw*Math.min(1, frac), 9*K, 4*K); c.fill(); c.fillStyle = "#fff"; c.font = "800 " + (12*K) + "px " + FONT; c.textAlign = "center"; c.textBaseline = "bottom"; c.fillText(label, W/2, by - 2*K); }
+    }
+    if (multT > 0){ multT -= dt; const sc = 1 + Math.max(0, multT - 0.7)*1.5; bigText(c, multS, CY - 120*K, "#ffd447", fsB*1.4*sc, Math.min(1, multT*1.6)); }
+    if (worldT > 0){ worldT -= dt; bigText(c, worldS, H*0.2 + fsB*1.3, "#9ff5c9", fsB*0.62, Math.min(1, worldT)); }
   },
   event(e, r){
     const x = CX + Math.cos(e.a)*e.d*K, y = CY + Math.sin(e.a)*e.d*K;
@@ -746,14 +938,25 @@ const G = {
     else if (e.t === "empty"){ FX.beep(140, 0.08, "square", 0.03); popText(CX, CY - 46*K, "Recharging", "#ffffff"); }
     else if (e.t === "charge"){ FX.beep(990, 0.04, "sine", 0.025); }
     else if (e.t === "pop"){ puff(x, y, 12, DC[e.k] || "#fff", 150, 0.45); FX.beep(600 + Math.min(14, r.combo)*35, 0.07, "triangle", 0.05); }
-    else if (e.t === "close"){ puff(x, y, 14, "#9ff5c9", 170, 0.45); popText(x, y - 20, "Close pop! +" + e.b, "#9ff5c9"); FX.beep(1200, 0.08, "sine", 0.05, 1600); }
+    else if (e.t === "close"){ puff(x, y, 14, "#9ff5c9", 170, 0.45); popText(x, y - 20, "Close pop! +" + e.b, "#9ff5c9"); FX.beep(1200, 0.08, "sine", 0.05, 1600); FX.buzz(8); FX.shakeT = Math.max(FX.shakeT, 0.06); }
     else if (e.t === "clang"){ puff(x, y, 8, "#e6ecf6", 120, 0.3); FX.beep(300, 0.08, "square", 0.04); }
-    else if (e.t === "multi"){ popText(CX, CY - 60*K, e.n + " at once! +" + e.b, "#ffd447"); FX.beep(880, 0.15, "triangle", 0.06, 1320); }
+    else if (e.t === "multi"){ popText(CX, CY - 60*K, e.n + " at once! +" + e.b, "#ffd447"); FX.beep(880, 0.15, "triangle", 0.06, 1320); if (e.n >= 5){ FX.shakeT = 0.18; confetti(CX, CY, 20); } }
     else if (e.t === "whiff"){ }
     else if (e.t === "coin"){ puff(x, y, 6, "#ffd447", 90, 0.35); FX.beep(880, 0.06, "triangle", 0.05); }
     else if (e.t === "pow"){ popText(CX, CY - 50*K, POWN[e.p] + "!", POWC[e.p]); puff(x, y, 16, POWC[e.p], 150, 0.5); FX.beep(500, 0.18, "triangle", 0.07, 1000); }
     else if (e.t === "bubble"){ puff(CX, CY, 24, "#9ff5c9", 200, 0.6); popText(CX, CY - 50*K, "Bubble saved you!", "#9ff5c9"); FX.beep(300, 0.2, "sawtooth", 0.05, 600); FX.shakeT = 0.2; FX.buzz(30); }
     else if (e.t === "fizz"){ puff(x, y, 6, "#fff", 80, 0.3); }
+    else if (e.t === "warn"){ warnT = 2.4; warnS = e.name; FX.beep(220, 0.25, "square", 0.05, 440); setTimeout(() => FX.beep(220, 0.25, "square", 0.05, 440), 450); FX.buzz(20); popText(CX, CY + 60*K, "Charges full!", "#9ff5c9"); }
+    else if (e.t === "bigGo"){ FX.flashT = 0.08; FX.shakeT = 0.15; FX.beep(140, 0.3, "sawtooth", 0.05, 280); }
+    else if (e.t === "bigEnd"){ if (e.fled) popText(CX, CY - 80*K, "It got away!", "#ffffff"); else { popText(CX, CY - 80*K, (e.clear ? "Swarm cleared! +" : e.boss ? "Mega Drone popped! +" : "Survived! +") + e.b, "#9ff5c9"); confetti(CX, CY - 40*K, 40); FX.beep(660, 0.12, "triangle", 0.06, 990); setTimeout(() => FX.beep(990, 0.18, "triangle", 0.06, 1320), 120); } }
+    else if (e.t === "bossHit"){ puff(x, y, 18, DC.boss, 200, 0.45); popText(x, y - 34*K, "+" + e.b, "#ffd447"); FX.shakeT = 0.12; FX.beep(200, 0.1, "square", 0.06, 120); FX.buzz(15); }
+    else if (e.t === "bossDown"){ puff(x, y, 50, DC.boss, 300, 0.9); puff(x, y, 30, "#ffd447", 220, 0.8); confetti(x, y, 30); FX.shakeT = 0.45; FX.flashT = 0.15; FX.beep(90, 0.5, "sawtooth", 0.08, 40); FX.buzz(80); }
+    else if (e.t === "mult"){ multT = 1.1; multS = "x" + e.m + "!"; FX.beep(500 + e.m*120, 0.12, "triangle", 0.06, 900 + e.m*150); FX.buzz(12); }
+    else if (e.t === "world"){ worldT = 2.2; worldS = "New world! +" + e.n + " coins"; confetti(CX, FX.H*0.22, 60); FX.flashT = 0.1; FX.beep(784, 0.2, "triangle", 0.06, 1568); }
+    else if (e.t === "phase"){ puff(x, y, 5, DC.ghost, 60, 0.3); popText(x, y - 18, "Phased!", DC.ghost); }
+    else if (e.t === "charge2"){ FX.beep(300, 0.5, "sawtooth", 0.025, 900); }
+    else if (e.t === "dash"){ puff(x, y, 10, DC.dasher, 140, 0.3); FX.beep(1000, 0.1, "square", 0.04, 300); }
+    else if (e.t === "revive"){ puff(CX, CY, 40, "#9ff5c9", 260, 0.8); popText(CX, CY - 50*K, "Back in it!", "#9ff5c9"); FX.flashT = 0.12; FX.beep(400, 0.3, "triangle", 0.07, 1200); }
     else if (e.t === "crash"){ puff(CX, CY, 34, "#ffffff", 260, 0.7); puff(CX, CY, 16, G.find("color", S.eq.color).c, 180, 0.7); FX.beep(180, 0.3, "sawtooth", 0.08, 60); FX.shakeT = 0.3; FX.flashT = 0.12; FX.buzz(60); }
   },
   preview(c, eq, size, t){

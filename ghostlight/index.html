@@ -1,0 +1,1175 @@
+<!DOCTYPE html>
+<meta name="game-build" content="2026-12-09T23:48:07Z">
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#080c18">
+<meta name="format-detection" content="telephone=no">
+<link rel="stylesheet" href="fonts/fonts.css">
+<script src="ink-config.js"></script>
+<script src="native.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Ghost Light</title>
+<meta name="claude:search" content="Ghost Light is a portrait arcade game for phones: a little campfire burns in the middle of a dark forest and ghosts drift in from every side. Tap a ghost to shine your flashlight on it, and hold on the big ones until they fade. Watch for splitting ghosts, flickering ghosts that are only visible part of the time, fast bats and friendly spirits you must not light. Every ghost that reaches the fire dims it, and three dims put it out. Manage a recharging battery, grab candy power-ups, and survive midnight hour and the Ghost King. Coins buy flame colors, flame styles, hats and sparks, and the forest changes worlds as your score climbs; a spooky but cute tap defense game.">
+<meta name="theme-color" content="#080c18">
+<style>
+/* VOICE: spooky-cute campfire tale. IDEA: a tiny brave flame guarding a forest clearing at night. PICTURE: a ring of dark pines, a warm glowing campfire in the middle, pale sheet ghosts floating in, a flashlight beam cutting across. COLOUR and TYPE: inky navy night, warm orange fire, pale ghost white, lime spook accent; Creepster display, Nunito body. LAYOUT: full-screen canvas, HUD on top, menus as sheets. */
+:root{--bg:#080c18;--ink:#f4f6ff;--deep:#080c18;--sheet:rgba(8,12,24,.86);--accent:#ff8a2a;--accent-d:#b0560e;--gold:#ffd447;--mint:#b0ff8a;--shopbg:rgba(6,8,18,.74);--display:"Creepster",system-ui,sans-serif;--body:"Nunito",system-ui,-apple-system,sans-serif;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--ink);font-family:var(--body);overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+#game{position:fixed;inset:0;width:100%;height:100%;display:block}
+button{font:inherit;color:inherit}
+button:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+.hud{position:fixed;left:0;right:0;top:0;padding:calc(max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px)) + 10px) max(14px,max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px))) 0 max(14px,max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px)));display:grid;grid-template-columns:1fr auto 1fr;align-items:start;pointer-events:none}
+.coins{justify-self:start;display:flex;align-items:center;gap:6px;font:700 22px var(--display);text-shadow:0 2px 0 rgba(0,0,0,.35);padding-top:6px;font-variant-numeric:tabular-nums}
+.ci{width:18px;height:18px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff3a8,var(--gold) 55%,#d69a12);box-shadow:0 0 0 2px #b77d0c inset;display:inline-block;flex:none}
+.score{text-align:center;font:700 clamp(44px,12vw,62px)/1 var(--display);text-shadow:0 4px 0 rgba(0,0,0,.3);font-variant-numeric:tabular-nums}
+.sub{font:800 12px var(--body);opacity:.9;margin-top:3px}
+.combo{font:700 18px var(--display);color:var(--gold);min-height:22px;margin-top:2px;text-shadow:0 2px 0 rgba(0,0,0,.3)}
+.powers{display:flex;gap:6px;justify-content:center;margin-top:4px;min-height:24px;flex-wrap:wrap}
+.pw{font:800 12px var(--body);padding:3px 9px;border-radius:999px;background:var(--sheet);border:2px solid currentColor}
+.sound{justify-self:end;pointer-events:auto;width:44px;height:44px;border-radius:50%;border:2px solid rgba(255,255,255,.55);background:rgba(0,0,0,.2);font:800 11px var(--body);cursor:pointer}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;padding:calc(max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px)) + 8vh) max(16px,max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px))) calc(max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)) + 4vh) max(16px,max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px)));gap:12px}
+.stack{display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;max-width:420px}
+.title{margin:0;font:700 clamp(52px,15vw,90px)/.88 var(--display);text-shadow:0 5px 0 var(--accent),0 11px 0 rgba(0,0,0,.28)}
+.tag{margin:0;font-size:16px;font-weight:800;max-width:30ch;text-shadow:0 2px 0 rgba(0,0,0,.35)}
+.label{font-size:13px;font-weight:800;opacity:.9}
+.card{background:var(--sheet);border-radius:22px;padding:14px;width:100%;display:flex;flex-direction:column;gap:10px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.modes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.mode{border:2px solid rgba(255,255,255,.25);background:transparent;border-radius:14px;padding:8px 2px 6px;cursor:pointer;font:600 18px/1.1 var(--display);min-height:52px}
+.mode small{display:block;font:700 11px var(--body);opacity:.8;margin-top:2px}
+.mode[aria-pressed=true]{background:var(--mint);color:var(--deep);border-color:var(--mint)}
+.note{margin:0;font-size:13px;font-weight:700;opacity:.92;min-height:2.6em}
+.btn{font:700 28px var(--display);color:#fff;background:var(--accent);border:0;border-radius:999px;padding:10px 48px 8px;box-shadow:0 6px 0 var(--accent-d);cursor:pointer;min-height:52px}
+.btn:active{transform:translateY(4px);box-shadow:0 2px 0 var(--accent-d)}
+.btn.alt{background:var(--ink);color:var(--deep);box-shadow:0 6px 0 rgba(0,0,0,.35);font-size:19px;padding:8px 24px 6px;min-height:46px}
+.row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;align-items:center}
+.big{font:700 clamp(70px,22vw,118px)/.9 var(--display);text-shadow:0 6px 0 rgba(0,0,0,.28)}
+.newbest{font:700 26px var(--display);color:var(--gold);text-shadow:0 3px 0 rgba(0,0,0,.35)}
+.stats{display:flex;gap:16px;justify-content:center;font-weight:800;font-size:15px;flex-wrap:wrap}
+.stats span{white-space:nowrap}
+.hint{font-size:14px;font-weight:800;opacity:.9;margin:0}
+#result{background:rgba(0,0,0,.3)}
+#shop{justify-content:flex-start;overflow-y:auto;touch-action:pan-y;background:var(--shopbg)}
+#shop .stack{max-width:460px}
+#preview{width:150px;height:150px}
+.shop-head{display:flex;justify-content:space-between;align-items:center;width:100%}
+.shop-title{font:700 30px var(--display);margin:0}
+.tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;width:100%}
+.tab{border:0;border-radius:12px;padding:10px 0;background:rgba(255,255,255,.12);font-weight:800;cursor:pointer;min-height:44px}
+.tab[aria-pressed=true]{background:var(--ink);color:var(--deep)}
+.items{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;width:100%}
+.item{border:2px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);border-radius:14px;padding:8px 4px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;font-weight:800;font-size:13px}
+.item canvas{width:56px;height:56px}
+.item .price{font-size:12px;display:flex;gap:4px;align-items:center;color:var(--mint)}
+.item .price .ci{width:12px;height:12px}
+.item.poor .price{color:#ffb0a6}
+.item[aria-pressed=true]{border-color:var(--mint);background:rgba(255,255,255,.16)}
+.toast{position:fixed;left:50%;bottom:calc(max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)) + 24px);transform:translateX(-50%);background:var(--ink);color:var(--deep);font-weight:800;padding:10px 18px;border-radius:999px;pointer-events:none;max-width:calc(100% - 32px);text-align:center}
+.paused{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font:700 30px var(--display);background:rgba(0,0,0,.45)}
+@media (prefers-reduced-motion:reduce){.btn:active{transform:none}}
+</style>
+<style id="app-shell">
+html, body { margin: 0; padding: 0; background: #080c18; overscroll-behavior: none; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<script id="ink-money">
+/* InkMoney: the money layer shared by every InkSpark Studio game.
+ * One copy is inlined into each game page by money/inline.js. The same page runs in four places:
+ *   app         the Android app (Capacitor). Reward videos come from Google AdMob, the Ad-free pass from Google Play Billing.
+ *               The app sets window.INK_APP (ink-config.js, made from the app's ads.json) before the game loads.
+ *   crazygames  the CrazyGames build (window.INK_PORTAL = 'crazygames', with their SDK). Their ads, no shop link, no purchases.
+ *   poki        the Poki build (window.INK_PORTAL = 'poki', with their SDK). Same rules.
+ *   web         games.inksparkstudio.com and anywhere else: the shop link, and once the site's ink-config.js sets
+ *               window.INK_WEB.adsenseClient, Google AdSense game ads (reward videos + a short ad between runs)
+ *               and the supporter-pass code from the InkSpark shop that turns them off.
+ * Every call is safe in every place: whatever isn't available simply resolves false or does nothing,
+ * so an older app without the ad plugins, or a browser, keeps working exactly as before.
+ */
+(function () {
+  if (window.InkMoney) return;
+  var Cap = window.Capacitor;
+  var native = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
+  var APP = window.INK_APP || {};
+  var WEB = window.INK_WEB || {};   // web only (games.inksparkstudio.com): set by the site's ink-config.js
+  var SUP_KEY = 'inkspark-supporter';
+  var portal = String(window.INK_PORTAL || '');
+  var mode = native ? 'app' : (portal === 'crazygames' || portal === 'poki') ? portal : 'web';
+  var SHOP = 'https://inksparkstudio.com/';
+  var AF_KEY = 'inkspark-adfree';
+  var cfg = { game: '', name: '' };
+  var listeners = [];
+
+  function plugin(name) {
+    try {
+      if (!native || !Cap.isPluginAvailable || !Cap.isPluginAvailable(name)) return null;
+      return Cap.registerPlugin ? Cap.registerPlugin(name) : (Cap.Plugins && Cap.Plugins[name]) || null;
+    } catch (e) { return null; }
+  }
+  var AdMob = APP.rewardedId ? plugin('AdMob') : null;
+  var Pay = APP.adFreeProduct ? plugin('NativePurchases') : null;
+
+  var st = {
+    adFree: false, adsReady: false, adLoaded: false, loading: false,
+    privacyRequired: false, price: '', canBuy: false, sdk: null, busy: false
+  };
+  try {
+    if (mode === 'app') st.adFree = localStorage.getItem(AF_KEY) === '1';
+    if (mode === 'web') st.adFree = !!WEB.adsenseClient && localStorage.getItem(SUP_KEY) === '1';
+  } catch (e) {}
+  function changed() { listeners.forEach(function (f) { try { f(api.state()); } catch (e) {} }); }
+  function setAdFree(v) {
+    st.adFree = !!v;
+    try { if (v) localStorage.setItem(AF_KEY, '1'); else localStorage.removeItem(AF_KEY); } catch (e) {}
+    changed();
+  }
+
+  /* ---------- App: AdMob rewarded videos ---------- */
+  function preload() {
+    if (!AdMob || !st.adsReady || st.adLoaded || st.loading) return;
+    st.loading = true;
+    AdMob.prepareRewardVideoAd({ adId: APP.rewardedId, isTesting: !!APP.testAds, immersiveMode: true })
+      .then(function () { st.adLoaded = true; st.loading = false; changed(); },
+            function () { st.loading = false; setTimeout(preload, 30000); });
+  }
+  function startAds() {
+    if (!AdMob) return;
+    AdMob.initialize({ initializeForTesting: !!APP.testAds, tagForChildDirectedTreatment: false,
+                       tagForUnderAgeOfConsent: false, maxAdContentRating: 'ParentalGuidance' })
+      .then(function () { return AdMob.requestConsentInfo({}); })
+      .then(function (info) {
+        if (info && info.status === 'REQUIRED' && info.isConsentFormAvailable) return AdMob.showConsentForm();
+        return info;
+      })
+      .then(function (info) {
+        st.privacyRequired = !!(info && info.privacyOptionsRequirementStatus === 'REQUIRED');
+        st.adsReady = !info || info.canRequestAds !== false;
+        changed(); preload();
+      })
+      .catch(function () { st.adsReady = true; changed(); preload(); });
+  }
+  function appReward() {
+    if (!AdMob || !st.adsReady) return Promise.resolve(false);
+    var ready = st.adLoaded ? Promise.resolve() :
+      AdMob.prepareRewardVideoAd({ adId: APP.rewardedId, isTesting: !!APP.testAds, immersiveMode: true });
+    return ready.then(function () {
+      st.adLoaded = false;
+      return AdMob.showRewardVideoAd();          // resolves when the player earns the reward
+    }).then(function () { return true; }, function () { return false; })
+      .then(function (ok) { setTimeout(preload, 500); changed(); return ok; });
+  }
+
+  /* ---------- App: Google Play Billing, the Ad-free pass ---------- */
+  function ownsIt(list) {
+    return (list || []).some(function (t) {
+      return t && t.productIdentifier === APP.adFreeProduct && (t.purchaseState == null || String(t.purchaseState) === '1');
+    });
+  }
+  function startBilling() {
+    if (!Pay) return;
+    Pay.isBillingSupported().then(function (r) {
+      if (!r || !r.isBillingSupported) return;
+      st.canBuy = true; changed();
+      Pay.getProduct({ productIdentifier: APP.adFreeProduct, productType: 'inapp' })
+        .then(function (r) { if (r && r.product) { st.price = r.product.priceString || ''; changed(); } }, function () {});
+      // Re-check ownership on every start, so a reinstall or a refund is reflected.
+      Pay.getPurchases({ productType: 'inapp' }).then(function (r) {
+        if (r && r.purchases) setAdFree(ownsIt(r.purchases));
+      }, function () {});
+    }, function () {});
+  }
+  function buyAdFree() {
+    if (!Pay || !st.canBuy) return Promise.resolve(false);
+    return Pay.purchaseProduct({ productIdentifier: APP.adFreeProduct, productType: 'inapp', quantity: 1, isConsumable: false })
+      .then(function (t) {
+        var ok = !!t && (t.purchaseState == null || String(t.purchaseState) === '1');
+        if (ok) setAdFree(true);
+        return ok;
+      }, function (e) {
+        if (e && /ALREADY_OWNED/.test(String(e.code || e.message || ''))) { setAdFree(true); return true; }
+        return false;
+      });
+  }
+  function restore() {
+    if (!Pay) return Promise.resolve(false);
+    return Pay.restorePurchases().catch(function () {}).then(function () {
+      return Pay.getPurchases({ productType: 'inapp' });
+    }).then(function (r) { var own = ownsIt(r && r.purchases); setAdFree(own); return own; }, function () { return st.adFree; });
+  }
+
+  /* ---------- Portals ---------- */
+  function startPortal() {
+    if (mode === 'crazygames' && window.CrazyGames && CrazyGames.SDK) {
+      st.sdk = CrazyGames.SDK.init().then(function () { return true; }, function () { return false; });
+    } else if (mode === 'poki' && window.PokiSDK) {
+      st.sdk = PokiSDK.init().then(function () { return true; }, function () { return true; });
+    } else st.sdk = Promise.resolve(false);
+    st.sdk.then(function (ok) { st.adsReady = ok; changed(); });
+  }
+  function cgAd(kind) {
+    return new Promise(function (res) {
+      try {
+        CrazyGames.SDK.ad.requestAd(kind, {
+          adStarted: function () { api.onAdStart && api.onAdStart(); },
+          adFinished: function () { api.onAdEnd && api.onAdEnd(); res(true); },
+          adError: function () { api.onAdEnd && api.onAdEnd(); res(false); }
+        });
+      } catch (e) { res(false); }
+    });
+  }
+  function pokiAd(kind) {
+    try {
+      var p = kind === 'rewarded'
+        ? PokiSDK.rewardedBreak({ size: 'small', onStart: function () { api.onAdStart && api.onAdStart(); } })
+        : PokiSDK.commercialBreak(function () { api.onAdStart && api.onAdStart(); });
+      return p.then(function (ok) { api.onAdEnd && api.onAdEnd(); return kind === 'rewarded' ? !!ok : true; },
+                    function () { api.onAdEnd && api.onAdEnd(); return false; });
+    } catch (e) { return Promise.resolve(false); }
+  }
+  function portalAd(kind) {
+    return (st.sdk || Promise.resolve(false)).then(function (ok) {
+      if (!ok) return false;
+      return mode === 'crazygames' ? cgAd(kind === 'rewarded' ? 'rewarded' : 'midgame') : pokiAd(kind);
+    });
+  }
+  var playing = false, watchedReward = false;
+  function gameplay(on) {
+    if (on === playing) return;
+    playing = on;
+    (st.sdk || Promise.resolve(false)).then(function (ok) {
+      if (!ok) return;
+      try {
+        if (mode === 'crazygames') { if (on) CrazyGames.SDK.game.gameplayStart(); else CrazyGames.SDK.game.gameplayStop(); }
+        if (mode === 'poki') { if (on) PokiSDK.gameplayStart(); else PokiSDK.gameplayStop(); }
+      } catch (e) {}
+    });
+  }
+
+  /* ---------- Web: Google AdSense game ads (H5 Ad Placement API) ---------- */
+  // Only on the web, and only once INK_WEB.adsenseClient is set. INK_WEB.test shows Google's test ads.
+  var adBreak = null, webPending = null;
+  function startWebAds() {
+    if (mode !== 'web' || !WEB.adsenseClient) return;
+    try {
+      var s = document.createElement('script');
+      s.async = true; s.crossOrigin = 'anonymous';
+      s.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=' + encodeURIComponent(WEB.adsenseClient);
+      if (WEB.test) s.setAttribute('data-adbreak-test', 'on');
+      s.setAttribute('data-ad-frequency-hint', WEB.frequency || '120s');
+      (document.head || document.documentElement).appendChild(s);
+      window.adsbygoogle = window.adsbygoogle || [];
+      adBreak = function (o) { window.adsbygoogle.push(o); };
+      adBreak({ preloadAdBreaks: 'on', sound: 'on', onReady: function () { st.webReady = true; changed(); } });  // this is adConfig
+    } catch (e) { adBreak = null; }
+  }
+  // Ask Google whether a reward video is available now; the button shows only if it is.
+  function prepareWebReward() {
+    if (!adBreak || !st.webReady || st.adFree || st.webRewardFn || st.webAsking) return;
+    st.webAsking = true;
+    adBreak({ type: 'reward', name: 'extra-coins',
+      beforeAd: function () { api.onAdStart && api.onAdStart(); },
+      afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+      beforeReward: function (showAdFn) { st.webRewardFn = showAdFn; changed(); },
+      adDismissed: function () { if (webPending) { webPending(false); webPending = null; } },
+      adViewed: function () { if (webPending) { webPending(true); webPending = null; } },
+      adBreakDone: function () { st.webAsking = false; st.webRewardFn = null; if (webPending) { webPending(false); webPending = null; } changed(); }
+    });
+  }
+  function webReward() {
+    var fn = st.webRewardFn;
+    if (!fn) return Promise.resolve(false);
+    st.webRewardFn = null;
+    return new Promise(function (res) { webPending = res; try { fn(); } catch (e) { webPending = null; res(false); } });
+  }
+  function webBreak() {
+    if (!adBreak || !st.webReady || st.adFree || st.busy) return Promise.resolve();
+    // An unclaimed reward offer is dropped: the player chose to play on instead.
+    st.webRewardFn = null; st.webAsking = false;
+    return new Promise(function (res) {
+      var done = false, started = false;
+      function fin() { if (!done) { done = true; res(); } }
+      adBreak({ type: 'next', name: 'between-runs',
+        beforeAd: function () { started = true; api.onAdStart && api.onAdStart(); },
+        afterAd: function () { api.onAdEnd && api.onAdEnd(); },
+        adBreakDone: fin });
+      setTimeout(function () { if (!started) fin(); }, 1500);  // never hold the player up if no ad comes
+    });
+  }
+  // The $1.99 supporter pass from the InkSpark shop: a code turns off web ads in every game on this site.
+  function sha256hex(text) {
+    if (!(window.crypto && crypto.subtle && window.TextEncoder)) return Promise.resolve('');
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (b) {
+      return Array.prototype.map.call(new Uint8Array(b), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    });
+  }
+  function redeem(code) {
+    var c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!c) return Promise.resolve(false);
+    return sha256hex('inkspark:' + c).then(function (h) {
+      var ok = !!h && (WEB.supporterHashes || []).indexOf(h.slice(0, 20)) >= 0;
+      if (ok) { try { localStorage.setItem(SUP_KEY, '1'); } catch (e) {} st.adFree = true; st.webRewardFn = null; changed(); }
+      return ok;
+    });
+  }
+
+  /* ---------- Look ---------- */
+  var css = '' +
+    '.ink-bar{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px;pointer-events:auto}' +
+    '.ink-pill{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;cursor:pointer;' +
+      'font:800 13px/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;background:rgba(20,16,40,.55);' +
+      'border:1.5px solid rgba(255,255,255,.35);border-radius:999px;padding:8px 13px;text-decoration:none;' +
+      'letter-spacing:.01em;-webkit-tap-highlight-color:transparent}' +
+    '.ink-pill:active{transform:scale(.96)}' +
+    '.ink-pill .ink-dot{width:9px;height:9px;border-radius:50%;background:#FF4FA3;box-shadow:5px 0 0 -1px #FFD23F}' +
+    '.ink-reward{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;' +
+      'margin:12px auto 0;max-width:320px;width:100%;font:800 16px/1.15 system-ui,-apple-system,"Segoe UI",sans-serif;' +
+      'color:#1E1B4B;background:#FFD23F;border:2.5px solid #1E1B4B;border-radius:16px;padding:12px 16px;' +
+      'box-shadow:0 4px 0 #1E1B4B;text-align:center;-webkit-tap-highlight-color:transparent;pointer-events:auto}' +
+    '.ink-reward:active{transform:translateY(3px);box-shadow:0 1px 0 #1E1B4B}' +
+    '.ink-reward[disabled]{opacity:.6;cursor:default}' +
+    '.ink-reward .ink-play{display:inline-block;width:0;height:0;border-left:11px solid #1E1B4B;border-top:7px solid transparent;border-bottom:7px solid transparent}' +
+    '.ink-reward.ink-done{background:#34D399}';
+  function addCss() {
+    if (document.getElementById('ink-money-css')) return;
+    var s = document.createElement('style'); s.id = 'ink-money-css'; s.textContent = css;
+    (document.head || document.documentElement).appendChild(s);
+  }
+  function stop(e) { e.stopPropagation(); }
+  function guard(el) { ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click'].forEach(function (t) { el.addEventListener(t, stop); }); }
+
+  function shopUrl(where) {
+    return SHOP + '?utm_source=inkspark-games&utm_medium=' + encodeURIComponent(mode) +
+      '&utm_campaign=' + encodeURIComponent(cfg.game || 'game') + (where ? '&utm_content=' + encodeURIComponent(where) : '');
+  }
+  function openShop(where) {
+    var url = shopUrl(where);
+    if (mode === 'app') { window.location.href = url; return; }   // the app hands outside links to the phone's browser
+    var w = window.open(url, '_blank', 'noopener'); if (!w) window.location.href = url;
+  }
+
+  /* The small row under the menu: shop link, Ad-free pass, privacy choices. */
+  function menuBar(parent) {
+    if (!parent) return null;
+    addCss();
+    var bar = document.createElement('div'); bar.className = 'ink-bar'; guard(bar);
+    function render() {
+      bar.innerHTML = '';
+      if (api.shopLinks()) {
+        var a = document.createElement('a'); a.className = 'ink-pill'; a.href = shopUrl('menu');
+        if (mode !== 'app') { a.target = '_blank'; a.rel = 'noopener'; }
+        a.innerHTML = '<span class="ink-dot"></span>InkSpark Studio shop';
+        bar.appendChild(a);
+      }
+      if (mode === 'app' && st.canBuy && !st.adFree) {
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'ink-pill';
+        b.textContent = 'Go ad-free' + (st.price ? ' ' + st.price : '');
+        b.addEventListener('click', function () { buyAdFree().then(function (ok) { if (ok) toastMsg('Ad-free pass unlocked. Thank you!'); }); });
+        bar.appendChild(b);
+      }
+      if (mode === 'app' && st.canBuy && !st.adFree) {
+        var r = document.createElement('button'); r.type = 'button'; r.className = 'ink-pill'; r.textContent = 'Restore';
+        r.addEventListener('click', function () { restore().then(function (own) { toastMsg(own ? 'Ad-free pass restored.' : 'No Ad-free pass found on this Google account.'); }); });
+        bar.appendChild(r);
+      }
+      if (mode === 'web' && WEB.adsenseClient && !st.adFree && (WEB.supporterHashes || []).length) {
+        if (WEB.supporterUrl) {
+          var g = document.createElement('a'); g.className = 'ink-pill'; g.href = WEB.supporterUrl; g.target = '_blank'; g.rel = 'noopener';
+          g.textContent = 'No ads: supporter pass'; bar.appendChild(g);
+        }
+        var c = document.createElement('button'); c.type = 'button'; c.className = 'ink-pill'; c.textContent = 'I have a code';
+        c.addEventListener('click', function () {
+          var code = window.prompt('Enter your InkSpark supporter code');
+          if (code) redeem(code).then(function (ok) { toastMsg(ok ? 'Supporter pass on. No more ads here. Thank you!' : 'That code didn\'t work. Check it and try again.'); });
+        });
+        bar.appendChild(c);
+      }
+      if (mode === 'app' && st.privacyRequired && AdMob) {
+        var p = document.createElement('button'); p.type = 'button'; p.className = 'ink-pill'; p.textContent = 'Privacy choices';
+        p.addEventListener('click', function () { AdMob.showPrivacyOptionsForm().catch(function () {}); });
+        bar.appendChild(p);
+      }
+      bar.hidden = !bar.firstChild;
+    }
+    render(); listeners.push(render);
+    parent.appendChild(bar);
+    return bar;
+  }
+
+  /* The game-over button. opts: { amount, min, unit, grant(amount) }: offers max(amount, min); grant adds the coins and saves. */
+  function rewardButton(parent, opts) {
+    if (!parent) return null;
+    addCss();
+    var btn = parent.querySelector('.ink-reward');
+    if (!btn) { btn = document.createElement('button'); btn.type = 'button'; btn.className = 'ink-reward'; guard(btn); parent.appendChild(btn); }
+    var amount = Math.max(Math.round(opts.min || 0), Math.round(opts.amount || 0)), unit = opts.unit || 'coins', used = false;
+    btn.classList.remove('ink-done'); btn.disabled = false;
+    function label() {
+      btn.innerHTML = st.adFree ? 'Double it: +' + amount + ' ' + unit
+        : '<span class="ink-play"></span>Watch a video: +' + amount + ' ' + unit;
+    }
+    function sync() { if (!used) { if (mode === 'web' && !st.busy) prepareWebReward(); btn.hidden = !(amount > 0 && api.canReward()); label(); } }
+    btn.onclick = function () {
+      if (used || st.busy) return;
+      st.busy = true; btn.disabled = true;
+      api.reward('double').then(function (ok) {
+        st.busy = false;
+        if (ok) {
+          used = true;
+          try { opts.grant(amount); } catch (e) {}
+          btn.classList.add('ink-done'); btn.innerHTML = '+' + amount + ' ' + unit + ' added!';
+        } else { btn.disabled = false; toastMsg('No video right now. Try again in a moment.'); sync(); }
+      });
+    };
+    if (!btn._inkSync) listeners.push(function () { if (btn._inkSync) btn._inkSync(); });
+    btn._inkSync = sync; sync();
+    return btn;
+  }
+
+  function toastMsg(s) {
+    if (api.toast) { api.toast(s); return; }
+    var t = document.getElementById('ink-toast');
+    if (!t) { t = document.createElement('div'); t.id = 'ink-toast'; t.style.cssText = 'position:fixed;left:50%;bottom:calc(24px + max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)));transform:translateX(-50%);z-index:99;background:rgba(20,16,40,.9);color:#fff;font:700 14px system-ui,sans-serif;padding:10px 16px;border-radius:12px;max-width:86vw;text-align:center;pointer-events:none'; document.body.appendChild(t); }
+    t.textContent = s; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(function () { t.hidden = true; }, 2200);
+  }
+
+  var api = {
+    version: 1,
+    mode: mode,
+    init: function (o) { for (var k in o) cfg[k] = o[k]; return api; },
+    state: function () { return { mode: mode, adFree: st.adFree, webReady: !!st.webReady, webReward: !!st.webRewardFn, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
+    onChange: function (f) { listeners.push(f); },
+    /* true when a reward can be given now (ad-free pass, a ready ad network, or a portal SDK). */
+    canReward: function () {
+      if (mode === 'app') return st.adFree || (!!AdMob && st.adsReady);
+      if (mode === 'crazygames' || mode === 'poki') return st.adsReady;
+      if (mode === 'web') return st.adFree || !!st.webRewardFn;
+      return false;
+    },
+    reward: function () {
+      if (mode === 'app') return st.adFree ? Promise.resolve(true) : appReward();
+      if (mode === 'crazygames' || mode === 'poki') return portalAd('rewarded').then(function (ok) { if (ok) watchedReward = true; return ok; });
+      if (mode === 'web') return st.adFree ? Promise.resolve(true) : webReward().then(function (ok) { if (ok) watchedReward = true; return ok; });
+      return Promise.resolve(false);
+    },
+    /* Call between runs ("play again"). Portals and the website (once AdSense is on) may show an ad here; Google and the
+       portals decide how often. The app never does, and supporters never see one. */
+    breakTime: function () {
+      // A portal never gets a break ad right after the player chose a reward video on the same screen.
+      if (watchedReward) { watchedReward = false; return Promise.resolve(); }
+      if (mode === 'crazygames' || mode === 'poki') return portalAd('break').then(function () {});
+      if (mode === 'web') return webBreak();
+      return Promise.resolve();
+    },
+    gameplayStart: function () { watchedReward = false; gameplay(true); },
+    gameplayStop: function () { gameplay(false); },
+    loaded: function () {
+      (st.sdk || Promise.resolve(false)).then(function (ok) {
+        if (!ok) return;
+        try { if (mode === 'poki') PokiSDK.gameLoadingFinished(); if (mode === 'crazygames') CrazyGames.SDK.game.loadingStop(); } catch (e) {}
+      });
+    },
+    redeem: redeem,
+    shopLinks: function () { return mode === 'app' || mode === 'web'; },
+    shopUrl: shopUrl,
+    openShop: openShop,
+    buyAdFree: buyAdFree,
+    restore: restore,
+    menuBar: menuBar,
+    rewardButton: rewardButton,
+    toast: null,
+    onAdStart: null,
+    onAdEnd: null
+  };
+  window.InkMoney = api;
+
+  if (mode === 'app') { startAds(); startBilling(); }
+  else if (mode === 'web') startWebAds();
+  else startPortal();
+})();
+
+</script>
+<canvas id="game" aria-label="Ghost Light game area"></canvas>
+<div class="hud">
+  <div class="coins"><span class="ci"></span><span id="coinCount">0</span></div>
+  <div>
+    <div class="score" id="score" hidden>0<div class="sub" id="bestMini">Best 0</div></div>
+    <div class="combo" id="combo"></div>
+    <div class="powers" id="powers"></div>
+  </div>
+  <button class="sound" id="sound" type="button" aria-label="Turn sound off">SND</button>
+</div>
+<div class="screen" id="menu">
+  <div class="stack">
+    <h1 class="title">Ghost<br>Light</h1>
+    <p class="tag">Tap ghosts to light them up, hold on the big ones. Keep your campfire burning.</p>
+  </div>
+  <div class="stack">
+    <div class="card">
+      <div class="label">Difficulty</div>
+      <div class="modes" role="group" aria-label="Difficulty">
+        <button class="mode" type="button" data-mode="chill">Chill<small>relaxed</small></button>
+        <button class="mode" type="button" data-mode="normal">Normal<small>classic</small></button>
+        <button class="mode" type="button" data-mode="wild">Wild<small>fast</small></button>
+        <button class="mode" type="button" data-mode="auto">Auto<small id="autoLvl">learns you</small></button>
+      </div>
+      <p class="note" id="modeNote"></p>
+    </div>
+    <div class="row"><button class="btn" id="play" type="button">Play</button></div>
+    <button class="btn alt" id="openShop" type="button">Customize your flame</button>
+    <div id="inkMenu"></div>
+  </div>
+</div>
+<div class="screen" id="shop" hidden>
+  <div class="stack">
+    <div class="shop-head">
+      <h2 class="shop-title">Your flame</h2>
+      <button class="btn alt" id="closeShop" type="button">Done</button>
+    </div>
+    <canvas id="preview" width="300" height="300" aria-label="Preview of your character"></canvas>
+    <div class="tabs" role="group" aria-label="Category">
+      <button class="tab" type="button" data-cat="color">Colors</button>
+      <button class="tab" type="button" data-cat="shape">Flames</button>
+      <button class="tab" type="button" data-cat="hat">Hats</button>
+      <button class="tab" type="button" data-cat="trail">Trails</button>
+    </div>
+    <div class="items" id="items"></div>
+  </div>
+</div>
+<div class="screen" id="result" hidden>
+  <div class="stack">
+    <div class="label" id="rWorld"></div>
+    <div class="big" id="rScore">0</div>
+    <div class="newbest" id="rBest" hidden>New best!</div>
+    <div class="stats"><span id="rCoins">+0 coins</span><span id="rTime">0s</span><span id="rBestVal">Best 0</span></div>
+    <p class="hint" id="rAuto"></p>
+    <div id="inkReward"></div>
+  </div>
+  <div class="stack">
+    <p class="hint">Tap anywhere to play again</p>
+    <div class="row">
+      <button class="btn alt" id="rMenu" type="button">Menu</button>
+      <button class="btn alt" id="rShop" type="button">Customize</button>
+    </div>
+  </div>
+</div>
+<div class="paused" id="paused" hidden>Tap to keep going</div>
+<div class="toast" id="toast" hidden></div>
+
+<script id="core">
+var Core = (function(){
+  var FW = 360, FH = 640, FX0 = 180, FY0 = 390, FIRE_R = 24, PI = Math.PI;
+  var KINDS = {
+    wisp:    {hp: 0.12, r: 14, s: 1,    pts: 1, coin: 0.12},
+    big:     {hp: 1.0,  r: 24, s: 0.6,  pts: 3, coin: 0.6},
+    bat:     {hp: 0.1,  r: 11, s: 1.8,  pts: 2, coin: 0.15},
+    split:   {hp: 0.45, r: 19, s: 0.8,  pts: 2, coin: 0.3},
+    flicker: {hp: 0.3,  r: 16, s: 0.9,  pts: 2, coin: 0.35},
+    king:    {hp: 3.2,  r: 38, s: 0.32, pts: 30, coin: 1},
+    decoy:   {hp: 9,    r: 16, s: 0,    pts: 0, coin: 0}
+  };
+  function mkRand(seed){ var s = (seed >>> 0) || 1; return function(){ s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
+  function cl(v, a, b){ return v < a ? a : v > b ? b : v; }
+  function dist(ax, ay, bx, by){ var dx = ax - bx, dy = ay - by; return Math.sqrt(dx*dx + dy*dy); }
+  function params(level){
+    var t = (cl(level, 1, 10) - 1)/9;
+    return { level: level, sp: 0.85 + t*0.6, gap: 1.4 - t*0.7, rf: 1.5 - t*0.9 };
+  }
+  var WORLDS = [
+    {at:0, name:"Hollow Woods"}, {at:120, name:"Old Graveyard"}, {at:260, name:"Foggy Lake"}, {at:440, name:"Haunted Orchard"},
+    {at:650, name:"Crooked Manor"}, {at:890, name:"Willow Swamp"}, {at:1160, name:"Frost Hollow"}, {at:1480, name:"Witching Hill"}
+  ];
+  function worldIndex(score){ var i = 0; while (i+1 < WORLDS.length && score >= WORLDS[i+1].at) i++; if (score >= 1850) i = WORLDS.length - 1 - (Math.floor((score-1850)/400) % 3); return i; }
+  function speed(run){ return 40*run.p.sp*(1 + Math.min(1.5, run.gt/40)); }
+  function createRun(opts){
+    opts = opts || {};
+    var p = params(opts.level || 5);
+    var run = { p: p, rand: mkRand(opts.seed || (Date.now() & 0xffffffff)), time: 0, gt: 0, gh: [], items: [],
+      alive: true, deadT: 0, bonus: 0, coins: 0, score: 0, combo: 0, comboT: 0, best: 0, near: 0, kills: 0,
+      dims: 0, ward: false, inv: 0, glowT: 0, dbl: 0, slow: 0, bat: 1, flat: false, beamT: 0, tgt: null, beam: null,
+      events: [], uid: 0, nextGh: 1.2, nextDecoy: 12*p.rf, nextItem: 9, nextBig: 24, bigN: 0, big: null, warn: null, flame: 1 };
+    return run;
+  }
+  function ev(run, t, x, y, extra){ var e = {t: t, x: x, y: y}; if (extra) for (var k in extra) e[k] = extra[k]; run.events.push(e); }
+  function bump(run){ run.combo++; run.comboT = 3.5; if (run.combo > run.best) run.best = run.combo; }
+  function mult(run){ return 1 + Math.min(3, Math.floor(run.combo/10)); }
+  function visible(o){ return o.k !== "flicker" || Math.sin(o.age*3.5 + o.ph) > -0.3; }
+  function edgePos(run){
+    var R = run.rand, s = Math.floor(R()*4);
+    if (s === 0) return [-20, 60 + R()*560]; if (s === 1) return [FW + 20, 60 + R()*560];
+    if (s === 2) return [20 + R()*320, 40]; return [20 + R()*320, FH + 20];
+  }
+  function addGhost(run, k, x, y){
+    var kd = KINDS[k], o = {id: ++run.uid, k: k, x: x, y: y, hp: kd.hp, max: kd.hp, r: kd.r, age: 0, ph: run.rand()*7, beamed: 0, hit: 0};
+    run.gh.push(o); return o;
+  }
+  function pickKind(run){
+    var R = run.rand, g = run.gt, rf = run.p.rf, opts = [["wisp", 4]];
+    if (g > 8*rf) opts.push(["big", 1.3]);
+    if (g > 14*rf) opts.push(["bat", 1.2]);
+    if (g > 20*rf) opts.push(["split", 1.1]);
+    if (g > 27*rf) opts.push(["flicker", 1.2]);
+    var tot = 0, i; for (i = 0; i < opts.length; i++) tot += opts[i][1];
+    var x = R()*tot; for (i = 0; i < opts.length; i++){ x -= opts[i][1]; if (x <= 0) return opts[i][0]; } return "wisp";
+  }
+  function startBig(run){
+    var k = ["king", "midnight", "bats"][run.bigN % 3]; run.bigN++;
+    run.big = {k: k, t: -2, n: 0, side: run.rand() < 0.5 ? 0 : 1};
+    run.warn = {s: k === "midnight" ? "Midnight hour!" : k === "king" ? "The Ghost King!" : "Bat swarm!", t: 2};
+    ev(run, "warn", FX0, FY0, {s: run.warn.s, k: k});
+  }
+  function bigStep(run, dt){
+    var b = run.big, R = run.rand; b.t += dt;
+    if (b.t < 0) return;
+    if (b.k === "midnight"){ if (b.t > 8){ run.bonus += 30*mult(run); ev(run, "dawn", FX0, FY0 - 80, {b: 30*mult(run)}); end(); } }
+    else if (b.k === "king"){
+      if (!b.n){ b.n = 1; var e = edgePos(run), kg = addGhost(run, "king", e[0], e[1]); kg.hp = kg.max = 2.3 + run.p.level*0.1; b.id = kg.id; kg.spawn = 1.5; }
+      var alive = false; for (var i = 0; i < run.gh.length; i++) if (run.gh[i].id === b.id) alive = true;
+      if (!alive) end();
+    } else {
+      while (b.n < 8 && b.t > b.n*0.4){ var y = 90 + R()*460; addGhost(run, "bat", b.side ? FW + 20 : -20, y); b.n++; }
+      if (b.t > 4) end();
+    }
+    function end(){ run.big = null; run.nextBig = run.gt + 26 + R()*8; }
+  }
+  function kill(run, o){
+    var kd = KINDS[o.k], m = mult(run), b = kd.pts*m;
+    bump(run); run.kills++;
+    var d = dist(o.x, o.y, FX0, FY0);
+    if (d < FIRE_R + 45 && o.k !== "king"){ run.near++; b += 3*m; ev(run, "close", o.x, o.y, {b: 3*m}); }
+    run.bonus += b;
+    var c = 0; if (o.k === "king") c = 5; else if (run.rand() < kd.coin) c = 1;
+    c *= run.dbl > 0 ? 2 : 1; run.coins += c;
+    ev(run, o.k === "king" ? "kingdown" : "kill", o.x, o.y, {k: o.k, b: b, c: c});
+    if (o.k === "split"){ for (var s = -1; s <= 1; s += 2){ var dx = o.x - FX0, dy = o.y - FY0, dd = Math.sqrt(dx*dx + dy*dy) || 1, w = addGhost(run, "wisp", o.x - dy/dd*20*s, o.y + dx/dd*20*s); w.age = 0.3; } ev(run, "split", o.x, o.y); }
+  }
+  function dim(run, o, n){
+    if (run.inv > 0){ ev(run, "fizz", o.x, o.y); return false; }
+    if (run.ward){ run.ward = false; run.inv = 0.8; ev(run, "ward", FX0, FY0); return false; }
+    run.dims += n; run.inv = 0.7; run.combo = 0; ev(run, "dim", FX0, FY0, {d: run.dims, k: o.k});
+    if (run.dims >= 3){ run.alive = false; run.deadT = 0; ev(run, "crash", FX0, FY0, {k: o.k}); return true; }
+    return false;
+  }
+  function pickAt(run, x, y, ghostsOnly){
+    var best = null, bq = 1, i, o;
+    for (i = 0; i < run.gh.length; i++){ o = run.gh[i]; if (!visible(o) || (ghostsOnly && o.k === "decoy")) continue; var q = dist(o.x, o.y, x, y)/(o.r + 18); if (q < bq){ bq = q; best = o; } }
+    if (!ghostsOnly) for (i = 0; i < run.items.length; i++){ o = run.items[i]; var q2 = dist(o.x, o.y, x, y)/(o.r + 18); if (q2 < bq){ bq = q2; best = o; } }
+    return best;
+  }
+  function press(run, x, y){
+    if (!run.alive) return null;
+    var o = pickAt(run, x, y, false);
+    run.tgt = null;
+    if (!o){ if (run.combo >= 4) ev(run, "miss", x, y); run.combo = 0; return null; }
+    if (o.k === "candy"){ collect(run, o); run.items.splice(run.items.indexOf(o), 1); return o; }
+    if (o.k === "decoy"){
+      if (!o.scared){ o.scared = 1; run.combo = 0; ev(run, "decoy", o.x, o.y); if (dim(run, o, 1)) run.score = Math.floor(run.time*2) + run.bonus; }
+      return o;
+    }
+    run.tgt = o.id;
+    if (!run.flat){ run.bat = Math.max(0, run.bat - (run.glowT > 0 ? 0 : 0.03)); o.hp -= 0.15; o.hit = 0.15; if (o.hp <= 0){ run.gh.splice(run.gh.indexOf(o), 1); kill(run, o); run.tgt = null; } else ev(run, "zap", o.x, o.y); }
+    return o;
+  }
+  function collect(run, o){
+    if (o.t === "shield") run.ward = true; else if (o.t === "glow"){ run.glowT = 7; run.bat = 1; run.flat = false; } else if (o.t === "double") run.dbl = 10; else run.slow = 5;
+    ev(run, "pow", o.x, o.y, {p: o.t});
+  }
+  function ease(run, s){ s = Math.min(s, run.gt); run.gt -= s; for (var k in run) if (k.slice(0, 4) === 'next' && typeof run[k] === 'number') run[k] -= s; }
+  function revive(run){
+    run.alive = true; run.deadT = 0; run.dims = 1; ease(run, 12); run.inv = 2.2; run.bat = 1; run.flat = false;
+    run.gh = run.gh.filter(function(o){ return o.k === "decoy" || dist(o.x, o.y, FX0, FY0) > 170; });
+    for (var i = 0; i < run.gh.length; i++) if (run.gh[i].k === "king"){ var o = run.gh[i], dx = o.x - FX0, dy = o.y - FY0, d = Math.sqrt(dx*dx + dy*dy) || 1; o.x = FX0 + dx/d*260; o.y = FY0 + dy/d*260; }
+    ev(run, "revive", FX0, FY0);
+  }
+  function step(run, dt, ctl){
+    if (!run.alive){ run.deadT += dt; return; }
+    var R = run.rand, i, o;
+    run.time += dt;
+    var gdt = dt*(run.slow > 0 ? 0.5 : 1); run.gt += gdt;
+    run.inv = Math.max(0, run.inv - dt); run.glowT = Math.max(0, run.glowT - dt); run.dbl = Math.max(0, run.dbl - dt); run.slow = Math.max(0, run.slow - dt);
+    if (run.comboT > 0){ run.comboT -= dt; if (run.comboT <= 0) run.combo = 0; }
+    if (run.warn){ run.warn.t -= dt; if (run.warn.t <= 0) run.warn = null; }
+    run.flame += ((1 - run.dims*0.28) - run.flame)*Math.min(1, dt*3);
+    // spawns
+    if (run.big) bigStep(run, gdt); else if (run.gt > run.nextBig) startBig(run);
+    var g = run.gt, rate = run.big && run.big.k === "midnight" && run.big.t > 0 ? 1.8 : run.big && run.big.k !== "midnight" && run.big.t > 0 ? 0.6 : 1;
+    if (g > run.nextGh){ run.nextGh = g + Math.max(0.36, run.p.gap - g*0.029)*(0.75 + R()*0.5)/rate; var e = edgePos(run); addGhost(run, pickKind(run), e[0], e[1]); }
+    if (g > run.nextDecoy){ run.nextDecoy = g + 9 + R()*5; var side = R() < 0.5 ? 0 : 1, dy0 = 120 + R()*400, dc = addGhost(run, "decoy", side ? FW + 20 : -20, dy0); dc.vx = side ? -34 : 34; dc.y0 = dy0; }
+    if (g > run.nextItem){ run.nextItem = g + 12 + R()*5; var a = R()*PI*2, rd = 90 + R()*90; run.items.push({id: ++run.uid, k: "candy", t: ["shield", "glow", "double", "slow"][Math.floor(R()*4)], x: cl(FX0 + Math.cos(a)*rd, 30, 330), y: cl(FY0 + Math.sin(a)*rd, 90, 610), r: 13, life: 7}); }
+    // beam
+    run.beam = null;
+    var beaming = false;
+    if (ctl && !run.flat){
+      var tg = null;
+      for (i = 0; i < run.gh.length; i++) if (run.gh[i].id === run.tgt){ tg = run.gh[i]; break; }
+      if (tg && (!visible(tg) || dist(tg.x, tg.y, ctl.x, ctl.y) > tg.r + 40)) tg = null;
+      if (!tg){ tg = pickAt(run, ctl.x, ctl.y, true); run.tgt = tg ? tg.id : null; }
+      beaming = true; run.beam = {x: ctl.x, y: ctl.y, id: tg ? tg.id : 0};
+      if (tg){
+        tg.hp -= gdt*(run.glowT > 0 ? 1.5 : 1); tg.beamed = 0.1;
+        if (tg.hp <= 0){ run.gh.splice(run.gh.indexOf(tg), 1); kill(run, tg); run.tgt = null; }
+      }
+      if (run.glowT <= 0){ run.bat -= gdt*0.32; if (run.bat <= 0){ run.bat = 0; run.flat = true; ev(run, "flat", ctl.x, ctl.y); } }
+    }
+    if (!beaming){ run.beamT += dt; if (run.beamT > 0.25) run.bat = Math.min(1, run.bat + dt*0.2); if (run.flat && run.bat > 0.3) run.flat = false; if (!ctl) run.tgt = null; }
+    else run.beamT = 0;
+    // ghosts
+    var v = speed(run);
+    for (i = run.gh.length - 1; i >= 0; i--){
+      o = run.gh[i]; o.age += gdt; o.beamed = Math.max(0, o.beamed - gdt); o.hit = Math.max(0, o.hit - gdt);
+      if (o.k === "decoy"){
+        o.x += o.vx*gdt; o.y = o.y0 + Math.sin(o.age*1.3)*30;
+        if (o.scared){ o.y0 -= 120*gdt; o.vx *= 1 + gdt; }
+        if (o.x < -40 || o.x > FW + 40 || o.y < -40) run.gh.splice(i, 1);
+        continue;
+      }
+      var kd = KINDS[o.k], dx = FX0 - o.x, dy = FY0 - o.y, d = Math.sqrt(dx*dx + dy*dy) || 1, sp = v*kd.s*(o.beamed > 0 ? (o.k === "king" ? -0.5 : 0.3) : 1);
+      var sway = (o.k === "bat" ? 70 : o.k === "king" ? 10 : 22)*Math.cos(o.age*(o.k === "bat" ? 6 : 2) + o.ph);
+      o.x += (dx/d*sp - dy/d*sway)*gdt; o.y += (dy/d*sp + dx/d*sway)*gdt;
+      if (o.k === "king" && o.age > o.spawn && o.beamed <= 0){ o.spawn = o.age + 1.9; var w = addGhost(run, "wisp", o.x, o.y); w.age = 0.4; ev(run, "spawn", o.x, o.y); }
+      if (d < FIRE_R + o.r*0.4){
+        run.gh.splice(i, 1);
+        if (dim(run, o, o.k === "king" ? 2 : 1)){ run.score = Math.floor(run.time*2) + run.bonus; return; }
+        if (o.k === "king" && run.big) run.big = null, run.nextBig = run.gt + 26;
+      }
+    }
+    for (i = run.items.length - 1; i >= 0; i--){ run.items[i].life -= gdt; if (run.items[i].life <= 0) run.items.splice(i, 1); }
+    run.score = Math.floor(run.time*2) + run.bonus;
+  }
+  return { FW: FW, FH: FH, FX0: FX0, FY0: FY0, FIRE_R: FIRE_R, KINDS: KINDS, params: params, createRun: createRun, step: step, press: press, pickAt: pickAt, visible: visible, revive: revive, mult: mult, speed: speed, dist: dist, WORLDS: WORLDS, worldIndex: worldIndex };
+})();
+
+if (typeof module !== "undefined") module.exports = Core;
+</script>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const cv = $("game"), cx = cv.getContext("2d");
+// ---------- shared helpers the game script uses ----------
+const FX = { parts: [], texts: [], shakeT: 0, flashT: 0, W: 0, H: 0, DPR: 1 };
+function hash(n){ n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3); n = n ^ (n >>> 4); n = Math.imul(n, 0x27d4eb2d); n = n ^ (n >>> 15); return (n >>> 0)/4294967296; }
+function rr(c, x, y, w, h, r){ c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+function puff(x, y, n, col, spd, life, kind){ for (let i = 0; i < n; i++){ const a = Math.random()*Math.PI*2, s = spd*(0.3 + Math.random()*0.7); FX.parts.push({x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s, life, t: 0, col, kind: kind || "dot", sz: 2 + Math.random()*3}); } }
+function popText(x, y, s, col){ FX.texts.push({x, y, s, col: col || "#fff", t: 0}); }
+function lerpCol(a, b, t){ const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16); const r = (pa >> 16) + ((pb >> 16) - (pa >> 16))*t, g = ((pa >> 8) & 255) + (((pb >> 8) & 255) - ((pa >> 8) & 255))*t, bl = (pa & 255) + ((pb & 255) - (pa & 255))*t; return "rgb(" + (r|0) + "," + (g|0) + "," + (bl|0) + ")"; }
+function trailBits(x, y, id, vx, vy, k){
+  const R = Math.random;
+  if (id === "bubbles"){ if (R() < 0.5) FX.parts.push({x: x + (R()-0.5)*14*k, y: y + (R()-0.5)*14*k, vx: vx, vy: vy, life: 0.8, t: 0, col: "rgba(220,250,255,.9)", kind: "ring", sz: 2 + R()*4}); }
+  else if (id === "hearts"){ if (R() < 0.3) FX.parts.push({x, y, vx: vx + (R()-0.5)*20, vy, life: 0.8, t: 0, col: "#ff5a8a", kind: "heart", sz: 5}); }
+  else if (id === "sparkle"){ if (R() < 0.6) FX.parts.push({x: x + (R()-0.5)*16*k, y: y + (R()-0.5)*16*k, vx, vy, life: 0.6, t: 0, col: R() < 0.5 ? "#fff6a8" : "#ffffff", kind: "star", sz: 3 + R()*3}); }
+  else if (id === "fire"){ for (let i = 0; i < 2; i++) FX.parts.push({x: x + (R()-0.5)*10*k, y: y + (R()-0.5)*10*k, vx: vx + (R()-0.5)*30, vy: vy + (R()-0.5)*30, life: 0.45, t: 0, col: ["#ffd447", "#ff8a2a", "#ff4a2a"][i + (R() < 0.5 ? 0 : 1)], kind: "dot", sz: 3 + R()*3}); }
+  else if (id === "rainbow"){ const cols = ["#ff5a5a", "#ffb03a", "#ffe14a", "#5ad66a", "#4aa8ff", "#a06aff"]; const c = cols[Math.floor((performance.now()/60) % 6)]; FX.parts.push({x, y, vx, vy, life: 0.55, t: 0, col: c, kind: "dot", sz: 4}); }
+  else { if (R() < 0.6) FX.parts.push({x: x + (R()-0.5)*12*k, y: y + (R()-0.5)*12*k, vx, vy, life: 0.45, t: 0, col: "rgba(255,255,255,.75)", kind: "dot", sz: 2 + R()*2}); }
+}
+function drawHat(c, id, k){
+  c.save();
+  if (id === "sailor"){ c.fillStyle = "#fff"; c.beginPath(); c.ellipse(0, 0, 9*k, 6*k, 0, Math.PI, 0); c.fill(); c.fillStyle = "#2b5fd9"; c.fillRect(-9*k, -1*k, 18*k, 3*k); c.fillStyle = "#fff"; c.fillRect(-11*k, 1.5*k, 22*k, 2*k); }
+  else if (id === "party"){ c.fillStyle = "#ff5aa8"; c.beginPath(); c.moveTo(-7*k, 2*k); c.lineTo(0, -16*k); c.lineTo(7*k, 2*k); c.closePath(); c.fill(); c.fillStyle = "#ffe14a"; c.beginPath(); c.arc(0, -16*k, 2.6*k, 0, 7); c.fill(); c.fillRect(-4*k, -6*k, 8*k, 2.4*k); }
+  else if (id === "beanie"){ c.fillStyle = "#ff6b5a"; c.beginPath(); c.arc(0, 2*k, 8.5*k, Math.PI, 0); c.fill(); c.fillStyle = "#fff"; c.fillRect(-9*k, 0, 18*k, 3.5*k); c.beginPath(); c.arc(0, -7*k, 3*k, 0, 7); c.fill(); }
+  else if (id === "pirate"){ c.fillStyle = "#1d1d26"; c.beginPath(); c.moveTo(-13*k, 3*k); c.quadraticCurveTo(0, -14*k, 13*k, 3*k); c.quadraticCurveTo(0, -1*k, -13*k, 3*k); c.fill(); c.fillStyle = "#fff"; c.beginPath(); c.arc(0, -3*k, 2.3*k, 0, 7); c.fill(); }
+  else if (id === "top"){ c.fillStyle = "#1d1d26"; c.fillRect(-6*k, -12*k, 12*k, 14*k); c.fillRect(-10*k, 1*k, 20*k, 2.6*k); c.fillStyle = "#ff6b5a"; c.fillRect(-6*k, -2*k, 12*k, 2.4*k); }
+  else if (id === "crown"){ c.fillStyle = "#ffcf3a"; c.beginPath(); c.moveTo(-9*k, 3*k); c.lineTo(-9*k, -7*k); c.lineTo(-4.5*k, -2*k); c.lineTo(0, -10*k); c.lineTo(4.5*k, -2*k); c.lineTo(9*k, -7*k); c.lineTo(9*k, 3*k); c.closePath(); c.fill(); c.fillStyle = "#ff5a7a"; c.beginPath(); c.arc(0, -1*k, 1.8*k, 0, 7); c.fill(); }
+  else if (id === "wizard"){ c.fillStyle = "#5a3aff"; c.beginPath(); c.moveTo(-10*k, 3*k); c.lineTo(2*k, -18*k); c.lineTo(10*k, 3*k); c.closePath(); c.fill(); c.fillStyle = "#ffe14a"; c.beginPath(); c.arc(-1*k, -6*k, 1.6*k, 0, 7); c.arc(3*k, -1*k, 1.2*k, 0, 7); c.fill(); }
+  else if (id === "helmet"){ c.fillStyle = "#ffb03a"; c.beginPath(); c.arc(0, 3*k, 10*k, Math.PI, 0); c.fill(); c.fillStyle = "#fff"; c.fillRect(-10*k, 1*k, 20*k, 3*k); c.fillStyle = "#e07a10"; c.fillRect(-1.5*k, -7*k, 3*k, 8*k); }
+  c.restore();
+}
+function drawEyes(c, x, y, k, blink){ c.fillStyle = "#1d1d26"; if (blink){ c.fillRect(x - 5*k, y - 0.6*k, 3.4*k, 1.2*k); c.fillRect(x + 1.6*k, y - 0.6*k, 3.4*k, 1.2*k); return; } c.beginPath(); c.arc(x - 3*k, y, 1.7*k, 0, 7); c.arc(x + 3*k, y, 1.7*k, 0, 7); c.fill(); c.fillStyle = "#fff"; c.beginPath(); c.arc(x - 2.5*k, y - 0.6*k, 0.6*k, 0, 7); c.arc(x + 3.5*k, y - 0.6*k, 0.6*k, 0, 7); c.fill(); }
+// ---------- game-specific part ----------
+const PI = Math.PI;
+const PAL = [
+  {s1:"#14203a", s2:"#04060e", tree:"#060a12", ground:"#101a1e", fog:"#9ab8d8"},
+  {s1:"#20203a", s2:"#06060e", tree:"#0a0a14", ground:"#16161e", fog:"#b8b8d8"},
+  {s1:"#123040", s2:"#030a10", tree:"#04101a", ground:"#0c1a20", fog:"#a8e0ff"},
+  {s1:"#2a1a30", s2:"#0a040e", tree:"#120612", ground:"#1a101a", fog:"#e0b0d8"},
+  {s1:"#301a14", s2:"#0e0604", tree:"#140806", ground:"#1e120c", fog:"#ffc8a0"},
+  {s1:"#142a1a", s2:"#040e06", tree:"#06120a", ground:"#0e1a10", fog:"#b0ffc0"},
+  {s1:"#1a2a3a", s2:"#060a10", tree:"#0a1018", ground:"#1a2228", fog:"#e8f4ff"},
+  {s1:"#28143a", s2:"#08040e", tree:"#0e0614", ground:"#180e20", fog:"#d0a0ff"}
+];
+const POWC = {shield:"#7ef7e0", glow:"#ffe14a", double:"#ffd447", slow:"#b48cff"};
+const POWN = {shield:"Fire ward", glow:"Super battery", double:"Double coins", slow:"Slow-mo"};
+let K = 1, OX = 0, OY = 0, palFrom = PAL[0], palTo = PAL[0], palMix = 1, hold = null, ap = null;
+function curPal(){ if (palMix >= 1) return palTo; const o = {}; for (const k in palTo) o[k] = lerpCol(palFrom[k], palTo[k], palMix); return o; }
+const SX = x => OX + x*K, SY = y => OY + y*K;
+function glow(c, x, y, r, col, a){ const g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, col); g.addColorStop(1, "rgba(0,0,0,0)"); c.globalAlpha = a; c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.globalAlpha = 1; }
+function drawFlame(c, x, y, k, eq, t, size){
+  const col = G.find("color", eq.color), sh = eq.shape, s = 16*k*size, f = Math.sin(t*9)*0.08;
+  c.save(); c.translate(x, y);
+  glow(c, 0, -s*0.3, s*3.2, col.glow, 0.5);
+  c.fillStyle = "#4a2a14"; c.save(); c.rotate(0.35); c.fillRect(-s*1.2, s*0.55, s*2.4, s*0.4); c.restore(); c.save(); c.rotate(-0.35); c.fillRect(-s*1.2, s*0.55, s*2.4, s*0.4); c.restore();
+  if (size > 0.05){
+    c.scale(1 - f, 1 + f);
+    c.fillStyle = col.c; c.beginPath();
+    if (sh === "round") c.arc(0, 0, s*0.9, 0, 7);
+    else if (sh === "star"){ for (let i = 0; i < 10; i++){ const a = -PI/2 + i*PI/5, q = i % 2 ? s*0.5 : s*1.1; i ? c.lineTo(Math.cos(a)*q, Math.sin(a)*q) : c.moveTo(Math.cos(a)*q, Math.sin(a)*q); } c.closePath(); }
+    else if (sh === "heart"){ c.moveTo(0, s); c.bezierCurveTo(-s*1.9, -s*0.2, -s*0.8, -s*1.6, 0, -s*0.5); c.bezierCurveTo(s*0.8, -s*1.6, s*1.9, -s*0.2, 0, s); }
+    else if (sh === "crystal"){ c.moveTo(0, -s*1.4); c.lineTo(s*0.8, -s*0.1); c.lineTo(s*0.45, s*0.9); c.lineTo(-s*0.45, s*0.9); c.lineTo(-s*0.8, -s*0.1); c.closePath(); }
+    else if (sh === "candle"){ c.moveTo(0, -s*1.5); c.quadraticCurveTo(s*0.6, -s*0.6, s*0.45, 0); c.quadraticCurveTo(0, s*0.6, -s*0.45, 0); c.quadraticCurveTo(-s*0.6, -s*0.6, 0, -s*1.5); }
+    else { c.moveTo(0, -s*1.5); c.quadraticCurveTo(s*0.4, -s*0.9, s*0.9, -s*0.5); c.quadraticCurveTo(s*1.1, s*0.5, 0, s*0.9); c.quadraticCurveTo(-s*1.1, s*0.5, -s*0.9, -s*0.5); c.quadraticCurveTo(-s*0.4, -s*0.9, 0, -s*1.5); }
+    c.fill();
+    c.fillStyle = col.d; c.beginPath(); c.ellipse(0, s*0.25, s*0.45, s*0.55, 0, 0, 7); c.fill();
+    drawEyes(c, 0, -s*0.05, k*size*1.1, (t % 3.3) < 0.1);
+    if (eq.hat !== "none"){ c.save(); c.translate(0, -s*(sh === "candle" || sh === "classic" ? 1.3 : 0.95)); drawHat(c, eq.hat, k*size); c.restore(); }
+  }
+  c.restore();
+}
+function drawGhost(c, o, k, t, hit, lit){
+  const x = SX(o.x), y = SY(o.y) + Math.sin(t*3 + o.ph)*3*k, R = o.r*k;
+  let a = 1; if (o.k === "flicker") a = Core.visible(o) ? 0.75 : 0.12;
+  c.save(); c.globalAlpha = a; c.translate(x, y);
+  if (o.k === "bat"){
+    const f = Math.sin(t*24 + o.ph)*0.6; c.fillStyle = "#1a1028"; c.strokeStyle = "#8a6ab0"; c.lineWidth = 1.2*k;
+    for (const sd of [-1, 1]){ c.beginPath(); c.moveTo(0, 0); c.quadraticCurveTo(sd*8*k, -10*k*(1 + f), sd*16*k, -3*k*f); c.quadraticCurveTo(sd*10*k, 2*k, 0, 4*k); c.fill(); c.stroke(); }
+    c.fillStyle = "#ffe14a"; c.beginPath(); c.arc(-2*k, -1*k, 1.4*k, 0, 7); c.arc(2*k, -1*k, 1.4*k, 0, 7); c.fill(); c.restore(); return;
+  }
+  if (o.k === "wisp"){ glow(c, 0, 0, R*2, "#a0e0ff", 0.5*a); c.globalAlpha = a; c.fillStyle = "#e0f6ff"; c.beginPath(); c.moveTo(0, -R*1.3); c.quadraticCurveTo(R, -R*0.2, R*0.7, R*0.5); c.quadraticCurveTo(0, R*1.1, -R*0.7, R*0.5); c.quadraticCurveTo(-R, -R*0.2, 0, -R*1.3); c.fill(); drawEyes(c, 0, 0, k*0.8, false); c.restore(); return; }
+  const body = o.k === "decoy" ? "#ffc8e8" : o.k === "flicker" ? "#d8c0ff" : o.k === "king" ? "#e8f0ff" : o.k === "split" ? "#c8f0e0" : "#f4f8ff";
+  if (o.k === "decoy") glow(c, 0, 0, R*2.2, "#ff9ad0", 0.45);
+  else if (lit) glow(c, 0, 0, R*2, "#fff6c0", 0.5);
+  c.fillStyle = hit ? "#ffffff" : body; c.globalAlpha = a;
+  c.beginPath(); c.arc(0, -R*0.15, R, PI, 0); c.lineTo(R, R*0.75);
+  for (let i = 0; i < 4; i++){ const xx = R - (i + 0.5)*R/2, w = Math.sin(t*6 + i + o.ph)*R*0.12; c.quadraticCurveTo(xx + R*0.12, R*(1.05 + (i % 2 ? 0 : 0.1)) + w, R - (i + 1)*R/2, R*0.75); }
+  c.closePath(); c.fill();
+  if (o.k === "split"){ c.strokeStyle = "#3a8a6a"; c.lineWidth = 2*k; c.beginPath(); c.moveTo(0, -R*1.1); c.lineTo(R*0.15, -R*0.5); c.lineTo(-R*0.1, 0); c.lineTo(R*0.1, R*0.6); c.stroke(); }
+  if (o.k === "decoy"){ drawEyes(c, 0, -R*0.25, k*R/14, false); c.strokeStyle = "#a03a6a"; c.lineWidth = 1.6*k; c.beginPath(); c.arc(0, -R*0.05, R*0.3, 0.3, PI - 0.3); c.stroke(); c.fillStyle = "#ff5a8a"; c.beginPath(); c.arc(-R*0.55, 0, R*0.13, 0, 7); c.arc(R*0.55, 0, R*0.13, 0, 7); c.fill(); }
+  else { c.fillStyle = "#1a1030"; c.beginPath(); c.ellipse(-R*0.33, -R*0.3, R*0.15, R*0.22, 0, 0, 7); c.ellipse(R*0.33, -R*0.3, R*0.15, R*0.22, 0, 0, 7); c.fill(); c.beginPath(); c.ellipse(0, R*0.12, R*0.18, R*(0.14 + 0.06*Math.sin(t*5 + o.ph)), 0, 0, 7); c.fill(); }
+  if (o.k === "king"){ c.save(); c.translate(0, -R*1.05); drawHat(c, "crown", k*R/12); c.restore(); }
+  if (o.max >= 0.4 && o.hp < o.max && o.k !== "decoy"){ c.globalAlpha = 1; c.fillStyle = "rgba(0,0,0,.5)"; c.fillRect(-R, -R*1.55, 2*R, 4*k); c.fillStyle = "#ffe14a"; c.fillRect(-R, -R*1.55, 2*R*Math.max(0, o.hp/o.max), 4*k); }
+  c.restore();
+}
+const G = {
+  store: "ghostLight.v1", fontName: "Creepster", bannerY: 0.18, nearWord: "close calls", bestNudge: [400, 1000],
+  notes: { chill: "Slow drifting ghosts and lots of breathing room.", normal: "Ghosts come faster and trickier the longer the fire burns.", wild: "Quick ghosts from every side right away." },
+  shop: {
+    color: [
+      {id:"ember", name:"Ember", price:0, c:"#ffb03a", d:"#ffe8a0", glow:"#ff8a2a", beam:"255,240,190"},
+      {id:"blue", name:"Spirit blue", price:60, c:"#5ac8ff", d:"#d0f4ff", glow:"#3a9aff", beam:"200,235,255"},
+      {id:"green", name:"Witch green", price:60, c:"#7aff6a", d:"#e0ffd0", glow:"#3ad04a", beam:"210,255,200"},
+      {id:"pink", name:"Candy pink", price:80, c:"#ff7ad0", d:"#ffe0f4", glow:"#ff4ab0", beam:"255,215,240"},
+      {id:"violet", name:"Violet", price:100, c:"#a07aff", d:"#e8dcff", glow:"#7a4aff", beam:"230,215,255"},
+      {id:"white", name:"Moon white", price:120, c:"#f0f6ff", d:"#ffffff", glow:"#bfe6ff", beam:"245,250,255"},
+      {id:"red", name:"Ruby", price:150, c:"#ff4a4a", d:"#ffc0a0", glow:"#ff2a2a", beam:"255,210,200"},
+      {id:"gold", name:"Gold", price:400, c:"#ffd447", d:"#fff6c0", glow:"#ffe680", beam:"255,245,180"}
+    ],
+    shape: [
+      {id:"classic", name:"Flicker", price:0}, {id:"round", name:"Puff", price:90}, {id:"candle", name:"Candle", price:90},
+      {id:"star", name:"Star", price:120}, {id:"heart", name:"Heart", price:150}, {id:"crystal", name:"Crystal", price:200}
+    ],
+    hat: [
+      {id:"none", name:"None", price:0}, {id:"party", name:"Party", price:70}, {id:"beanie", name:"Beanie", price:90},
+      {id:"pirate", name:"Pirate", price:110}, {id:"wizard", name:"Witch hat", price:160}, {id:"top", name:"Top hat", price:200}, {id:"crown", name:"Crown", price:400}
+    ],
+    trail: [
+      {id:"glow", name:"Embers", price:0}, {id:"bubbles", name:"Bubbles", price:80}, {id:"hearts", name:"Hearts", price:120},
+      {id:"sparkle", name:"Sparkle", price:150}, {id:"fire", name:"Fire", price:250}, {id:"rainbow", name:"Rainbow", price:300}
+    ]
+  },
+  layout(W, H){ K = Math.min(W/360, H/640); OX = (W - 360*K)/2; OY = (H - 640*K)*0.7; },
+  reset(){ hold = null; ap = null; },
+  down(run, x, y, id){ if (y == null) y = FX.H/2; const wx = (x - OX)/K, wy = (y - OY)/K; const o = Core.press(run, wx, wy); hold = {x: wx, y: wy, id: id, sx: x, sy: y}; if (!o) FX.beep(220, 0.04, "sine", 0.02); },
+  up(run, id){ if (id === "all" || !hold || id === hold.id) hold = null; },
+  key(run, k, down){
+    if (!down){ if (k === " ") hold = null; return; }
+    if (k !== " " || hold) return;
+    let best = null, bt = 1e9; for (const o of run.gh){ if (o.k === "decoy" || !Core.visible(o)) continue; const d = Core.dist(o.x, o.y, Core.FX0, Core.FY0); if (d < bt){ bt = d; best = o; } }
+    if (best){ Core.press(run, best.x, best.y); hold = {x: best.x, y: best.y, id: "key", track: best.id}; }
+  },
+  control(run){ if (hold && hold.track){ const o = run.gh.find(q => q.id === hold.track); if (o){ hold.x = o.x; hold.y = o.y; } } return hold; },
+  autopilot(run){
+    if (ap){ const o = run.gh.find(q => q.id === ap.id); if (o && !run.flat){ ap.x = o.x; ap.y = o.y; return ap; } ap = null; }
+    let best = null, bt = 1e9; for (const o of run.gh){ if (o.k === "decoy" || !Core.visible(o)) continue; const d = Core.dist(o.x, o.y, Core.FX0, Core.FY0); if (d < bt){ bt = d; best = o; } }
+    if (best && bt < 200 && Math.random() < 0.15){ const p = Core.pickAt(run, best.x, best.y, false); if (p === best){ Core.press(run, best.x, best.y); if (best.hp > 0) ap = {id: best.id, x: best.x, y: best.y}; } }
+    return ap;
+  },
+  powers(r){ const p = []; if (r.ward) p.push(["Ward", POWC.shield]); if (r.glowT > 0) p.push(["Super battery " + Math.ceil(r.glowT), POWC.glow]); if (r.dbl > 0) p.push(["x2 coins " + Math.ceil(r.dbl), POWC.double]); if (r.slow > 0) p.push(["Slow-mo " + Math.ceil(r.slow), POWC.slow]); return p; },
+  world(i, demo){ if (demo){ palTo = PAL[0]; palMix = 1; return; } palFrom = curPal(); palTo = PAL[i % PAL.length]; palMix = 0; },
+  draw(c, r, t, dt, eq, demo){
+    palMix = Math.min(1, palMix + dt/1.2);
+    const P = curPal(), W = FX.W, H = FX.H, k = K, fx = SX(Core.FX0), fy = SY(Core.FY0);
+    const mid = r.big && r.big.k === "midnight" && r.big.t > 0;
+    const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, P.s2); g.addColorStop(0.5, P.s1); g.addColorStop(1, P.ground);
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+    c.fillStyle = "#e8eef8"; c.globalAlpha = mid ? 0.95 : 0.7; c.beginPath(); c.arc(W*0.78, H*0.1, 22*k, 0, 7); c.fill(); c.fillStyle = P.s2; c.beginPath(); c.arc(W*0.78 + 9*k, H*0.1 - 4*k, 19*k, 0, 7); c.fill(); c.globalAlpha = 1;
+    for (let i = 0; i < 50; i++){ c.globalAlpha = 0.3 + 0.5*Math.abs(Math.sin(t + i)); c.fillStyle = "#fff"; c.fillRect(hash(i*3 + 1)*W, hash(i*7 + 2)*H*0.4, 1.5, 1.5); }
+    c.globalAlpha = 1;
+    // tree ring
+    c.fillStyle = P.tree;
+    for (let i = 0; i < 26; i++){ const a = i/26*PI*2 + 0.1, rx = W*0.62, ry = H*0.55, x = fx + Math.cos(a)*rx, y = fy + Math.sin(a)*ry, s = (26 + hash(i*5)*18)*k; c.beginPath(); c.moveTo(x, y - s*2.2); c.lineTo(x + s, y + s*0.4); c.lineTo(x - s, y + s*0.4); c.fill(); }
+    // ground light
+    glow(c, fx, fy, (110 + r.flame*70 + Math.sin(t*7)*4)*k, G.find("color", eq.color).glow, 0.25 + r.flame*0.2);
+    // fog
+    for (let i = 0; i < 7; i++){ const x = ((hash(i*9)*W*1.4 + t*(8 + i*3)) % (W*1.4)) - W*0.2, y = H*(0.15 + hash(i*13)*0.8); c.globalAlpha = 0.06; c.fillStyle = P.fog; c.beginPath(); c.ellipse(x, y, 90*k, 22*k, 0, 0, 7); c.fill(); }
+    c.globalAlpha = 1;
+    // fire
+    if (!demo) for (let i = 0; i < 1; i++) trailBits(fx + (Math.random() - 0.5)*10*k, fy - 14*k*r.flame, eq.trail, (Math.random() - 0.5)*20, -50 - Math.random()*40, k);
+    drawFlame(c, fx, fy, k, eq, t, Math.max(0.06, r.flame));
+    if (r.ward){ c.strokeStyle = "rgba(126,247,224," + (0.5 + 0.3*Math.sin(t*4)) + ")"; c.lineWidth = 3*k; c.beginPath(); c.arc(fx, fy, 44*k, 0, 7); c.stroke(); }
+    for (let i = 0; i < 3; i++){ const on = i >= r.dims; c.globalAlpha = on ? 1 : 0.25; c.fillStyle = on ? "#ffb03a" : "#555"; const x = fx + (i - 1)*14*k, y = fy + 34*k; c.beginPath(); c.moveTo(x, y - 7*k); c.quadraticCurveTo(x + 6*k, y, x, y + 4*k); c.quadraticCurveTo(x - 6*k, y, x, y - 7*k); c.fill(); }
+    c.globalAlpha = 1;
+    // candies
+    for (const it of r.items){ const x = SX(it.x), y = SY(it.y) + Math.sin(t*3 + it.id)*3*k; c.globalAlpha = it.life < 2 && Math.sin(t*20) > 0 ? 0.4 : 1; glow(c, x, y, 22*k, POWC[it.t], 0.4); c.globalAlpha = it.life < 2 && Math.sin(t*20) > 0 ? 0.4 : 1;
+      c.fillStyle = POWC[it.t]; c.beginPath(); c.arc(x, y, 9*k, 0, 7); c.fill(); c.beginPath(); c.moveTo(x - 9*k, y); c.lineTo(x - 16*k, y - 6*k); c.lineTo(x - 16*k, y + 6*k); c.fill(); c.beginPath(); c.moveTo(x + 9*k, y); c.lineTo(x + 16*k, y - 6*k); c.lineTo(x + 16*k, y + 6*k); c.fill();
+      c.strokeStyle = "rgba(255,255,255,.7)"; c.lineWidth = 1.5*k; c.beginPath(); c.arc(x, y, 5*k, 0.5, 4); c.stroke(); c.globalAlpha = 1; }
+    // ghosts
+    const bid = r.beam ? r.beam.id : 0;
+    for (const o of r.gh) drawGhost(c, o, k, t, o.hit > 0, o.id === bid);
+    // beam from the flashlight at the bottom
+    if (r.beam && (r.alive)){ const tg = r.gh.find(o => o.id === r.beam.id), bx = tg ? SX(tg.x) : SX(r.beam.x), by = tg ? SY(tg.y) : SY(r.beam.y), ox = W/2, oy = H + 10, a = Math.atan2(by - oy, bx - ox), w = (tg ? tg.r : 14)*k*1.3;
+      const col = G.find("color", eq.color).beam, gb = c.createLinearGradient(ox, oy, bx, by); gb.addColorStop(0, "rgba(" + col + ",.05)"); gb.addColorStop(1, "rgba(" + col + ",.45)");
+      c.fillStyle = gb; c.beginPath(); c.moveTo(ox - Math.sin(a)*6*k, oy + Math.cos(a)*6*k); c.lineTo(bx - Math.sin(a)*w, by + Math.cos(a)*w); c.lineTo(bx + Math.sin(a)*w, by - Math.cos(a)*w); c.lineTo(ox + Math.sin(a)*6*k, oy - Math.cos(a)*6*k); c.fill();
+      glow(c, bx, by, w*1.8, "rgba(" + col + ",.9)", 0.5); }
+    // battery meter
+    const bw = 110*k, bh = 14*k, bx2 = W/2 - bw/2, by2 = Math.min(H - 30*k, SY(640) - 4*k);
+    c.fillStyle = "rgba(0,0,0,.45)"; rr(c, bx2 - 3, by2 - 3, bw + 6, bh + 6, 6*k); c.fill();
+    c.fillStyle = r.glowT > 0 ? "#ffe14a" : r.flat ? (Math.sin(t*16) > 0 ? "#ff5a5a" : "#702020") : r.bat < 0.3 ? "#ff9a3a" : "#7aff8a";
+    rr(c, bx2, by2, Math.max(2, bw*r.bat), bh, 4*k); c.fill();
+    c.fillStyle = "rgba(255,255,255,.8)"; c.fillRect(bx2 + bw + 3, by2 + bh*0.3, 3*k, bh*0.4);
+    c.fillStyle = "#fff"; c.font = "800 " + (10*k) + "px Nunito, sans-serif"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(r.flat ? "RECHARGING" : "FLASHLIGHT", W/2, by2 + bh/2 + 0.5);
+    if (mid){ c.fillStyle = "rgba(20,0,40,.25)"; c.fillRect(0, 0, W, H); }
+    if (r.dims >= 2 && r.alive){ c.fillStyle = "rgba(120,0,0," + (0.08 + 0.06*Math.sin(t*6)) + ")"; c.fillRect(0, 0, W, H); }
+    if (r.warn && !demo){ const a = Math.min(1, r.warn.t*2), fs = Math.max(28, Math.min(46, W/9)); c.globalAlpha = a; c.textAlign = "center"; c.textBaseline = "middle"; c.font = fs + "px \"Creepster\", sans-serif"; c.fillStyle = "rgba(0,0,0,.5)"; c.fillText(r.warn.s, W/2, H*0.3 + 3); c.fillStyle = Math.sin(t*14) > 0 ? "#b0ff8a" : "#ffd447"; c.fillText(r.warn.s, W/2, H*0.3); c.globalAlpha = 1; }
+    if (!demo && r.time < 4 && r.kills === 0){ c.fillStyle = "#fff"; c.globalAlpha = 0.6 + 0.4*Math.sin(t*6); c.font = "800 " + Math.max(15, 17*k) + "px Nunito, sans-serif"; c.textAlign = "center"; c.fillText("Tap ghosts. Hold on big ones.", W/2, fy + 70*k); c.globalAlpha = 1; }
+  },
+  event(e, r){
+    const x = SX(e.x), y = SY(e.y);
+    if (e.t === "kill"){ puff(x, y, e.k === "big" ? 22 : 12, e.k === "bat" ? "#8a6ab0" : "#e8f6ff", 160, 0.5); FX.beep(620 + Math.min(14, r.combo)*35, 0.07, "triangle", 0.05, 900); if (e.b >= 3) popText(x, y - 24*K, "+" + e.b, "#fff"); if (e.c) popText(x, y - 44*K, "+" + e.c + " coin", "#ffd447"); }
+    else if (e.t === "kingdown"){ puff(x, y, 50, "#fff6c0", 280, 0.9, "star"); popText(x, y - 40*K, "King banished! +" + e.b, "#ffd447"); popText(x, y - 64*K, "+" + e.c + " coins", "#ffd447"); FX.beep(523, 0.15, "triangle", 0.08, 1046); setTimeout(() => FX.beep(784, 0.25, "triangle", 0.07, 1568), 120); FX.flashT = 0.1; FX.shakeT = 0.25; FX.buzz(40); }
+    else if (e.t === "zap"){ puff(x, y, 4, "#fff6c0", 70, 0.25); FX.beep(880, 0.03, "square", 0.02); }
+    else if (e.t === "split"){ FX.beep(500, 0.06, "square", 0.03, 300); }
+    else if (e.t === "close"){ popText(x, y - 40*K, "Close one! +" + e.b, "#7ef7e0"); FX.beep(1300, 0.07, "sine", 0.05, 1700); FX.buzz(8); }
+    else if (e.t === "decoy"){ puff(x, y, 14, "#ff9ad0", 140, 0.5, "heart"); popText(x, y - 26*K, "That one was friendly!", "#ff9ad0"); FX.beep(300, 0.2, "triangle", 0.06, 150); }
+    else if (e.t === "dim"){ puff(x, y, 24, "#8a9ab0", 180, 0.6); popText(x, y - 50*K, e.d >= 3 ? "The fire went out" : "The fire dims! " + (3 - e.d) + " left", "#ff9a8a"); FX.beep(150, 0.3, "sawtooth", 0.07, 80); FX.shakeT = 0.25; FX.flashT = 0.06; FX.buzz(40); }
+    else if (e.t === "fizz"){ puff(x, y, 8, "#fff", 90, 0.3); }
+    else if (e.t === "ward"){ puff(x, y, 26, "#7ef7e0", 200, 0.6); popText(x, y - 50*K, "Ward saved the fire!", "#7ef7e0"); FX.beep(300, 0.2, "sawtooth", 0.05, 600); FX.shakeT = 0.15; FX.buzz(25); }
+    else if (e.t === "flat"){ popText(FX.W/2, FX.H*0.8, "Battery empty!", "#ff9a6a"); FX.beep(200, 0.2, "square", 0.04, 100); }
+    else if (e.t === "pow"){ popText(x, y - 26*K, POWN[e.p] + "!", POWC[e.p]); puff(x, y, 16, POWC[e.p], 150, 0.5); FX.beep(500, 0.18, "triangle", 0.07, 1000); }
+    else if (e.t === "miss"){ popText(x, y - 20*K, "Combo lost", "#ff9a9a"); }
+    else if (e.t === "spawn"){ puff(x, y, 6, "#a0e0ff", 80, 0.3); }
+    else if (e.t === "warn"){ FX.beep(e.k === "king" ? 110 : 196, 0.5, "sawtooth", 0.06, e.k === "king" ? 70 : 98); FX.buzz(30); }
+    else if (e.t === "dawn"){ popText(FX.W/2, FX.H*0.36, "Midnight survived! +" + e.b, "#ffd447"); FX.beep(659, 0.2, "triangle", 0.06, 988); }
+    else if (e.t === "revive"){ puff(x, y, 34, "#fff6c0", 240, 0.7, "star"); FX.beep(520, 0.25, "triangle", 0.07, 1040); }
+    else if (e.t === "crash"){ puff(x, y, 34, "#8a9ab0", 240, 0.8); FX.beep(120, 0.5, "sawtooth", 0.08, 40); FX.shakeT = 0.35; FX.flashT = 0.12; FX.buzz(70); }
+  },
+  preview(c, eq, size, t){
+    const k = size/90;
+    c.clearRect(0, 0, size, size);
+    const g = c.createLinearGradient(0, 0, 0, size); g.addColorStop(0, "#04060e"); g.addColorStop(1, "#14203a");
+    c.fillStyle = g; rr(c, 0, 0, size, size, size*0.2); c.fill();
+    if (eq.trail !== "glow"){ const sv = FX.parts; FX.parts = []; for (let i = 0; i < 12; i++) trailBits(size/2 + (Math.random()-0.5)*22*k, size*0.3 + Math.random()*18*k, eq.trail, 0, 0, k*0.6); const ps = FX.parts; FX.parts = sv; for (const p of ps){ c.fillStyle = p.col; c.strokeStyle = p.col; c.beginPath(); c.arc(p.x, p.y, (p.kind === "heart" ? 3 : 2)*k, 0, 7); p.kind === "ring" ? c.stroke() : c.fill(); } }
+    drawFlame(c, size/2, size*0.6, k*1.25, eq, t, 1);
+  }
+};
+cv.addEventListener("pointermove", e => { if (!hold || e.pointerId !== hold.id) return; hold.x = (e.clientX - OX)/K; hold.y = (e.clientY - OY)/K; });
+
+// ---------- save ----------
+const KEY = G.store;
+const DEF = { coins: 150, best: 0, mode: "normal", sound: true, runs: [],
+  owned: { color: [G.shop.color[0].id], shape: [G.shop.shape[0].id], hat: ["none"], trail: [G.shop.trail[0].id] },
+  eq: { color: G.shop.color[0].id, shape: G.shop.shape[0].id, hat: "none", trail: G.shop.trail[0].id } };
+let S;
+try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) { S = Object.assign({}, DEF); }
+S.owned = Object.assign({}, DEF.owned, S.owned || {}); S.eq = Object.assign({}, DEF.eq, S.eq || {});
+function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+const find = (cat, id) => G.shop[cat].find(i => i.id === id) || G.shop[cat][0];
+G.find = find;
+// ---------- sound ----------
+let AC = null;
+function beep(f, t, type, vol, slide){
+  if (!S.sound) return;
+  try {
+    if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+    if (AC.state === "suspended") AC.resume();
+    const o = AC.createOscillator(), g = AC.createGain(), n = AC.currentTime;
+    o.type = type || "sine"; o.frequency.setValueAtTime(f, n);
+    if (slide) o.frequency.exponentialRampToValueAtTime(slide, n + t);
+    g.gain.setValueAtTime(vol || 0.08, n); g.gain.exponentialRampToValueAtTime(0.0001, n + t);
+    o.connect(g); g.connect(AC.destination); o.start(n); o.stop(n + t + 0.02);
+  } catch (e) {}
+}
+function buzz(ms){ try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
+FX.beep = beep; FX.buzz = buzz;
+// ---------- layout ----------
+function resize(){ FX.DPR = Math.min(2, window.devicePixelRatio || 1); FX.W = window.innerWidth; FX.H = window.innerHeight; cv.width = Math.round(FX.W*FX.DPR); cv.height = Math.round(FX.H*FX.DPR); G.layout(FX.W, FX.H); }
+window.addEventListener("resize", resize); resize();
+// ---------- state ----------
+let run = null, state = "menu", lastT = 0, endHandled = false, resultAt = 0, menuRun = null, worldI = 0, bannerT = 0;
+function levelFor(mode){ if (mode === "chill") return 2; if (mode === "normal") return 5; if (mode === "wild") return 8; return autoLevel(); }
+function autoLevel(){
+  const runs = S.runs.slice(-6);
+  if (!runs.length) return 3;
+  let sumT = 0, sumL = 0; runs.forEach(r => { sumT += r.t; sumL += r.l; });
+  let lvl = sumL/runs.length + (sumT/runs.length - 30)/9;
+  lvl += S.best >= G.bestNudge[1] ? 1 : S.best >= G.bestNudge[0] ? 0.5 : 0;
+  return Math.max(1, Math.min(10, Math.round(lvl)));
+}
+function modeNote(){
+  const m = S.mode;
+  if (m === "auto") return "Level " + autoLevel() + " of 10, set from your last 6 runs and your best score.";
+  return G.notes[m];
+}
+function syncMenu(){
+  document.querySelectorAll(".mode").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === S.mode)));
+  $("autoLvl").textContent = "level " + autoLevel();
+  $("modeNote").textContent = modeNote();
+  $("coinCount").textContent = S.coins;
+  $("sound").textContent = S.sound ? "SND" : "OFF";
+  $("sound").setAttribute("aria-label", S.sound ? "Turn sound off" : "Turn sound on");
+}
+function show(id){ ["menu", "shop", "result"].forEach(s => $(s).hidden = s !== id); }
+function startRun(){
+  const lvl = levelFor(S.mode);
+  run = Core.createRun({level: lvl}); run.lvl = lvl;
+  state = "play"; FX.parts = []; FX.texts = []; endHandled = false; worldI = 0; bannerT = 1.6;
+  G.reset && G.reset(run);
+  window.InkMoney && InkMoney.gameplayStart();
+  show(null); $("score").hidden = false; $("bestMini").textContent = "Best " + S.best;
+  beep(520, 0.12, "triangle", 0.07, 780);
+}
+function endRun(){
+  endHandled = true; state = "result"; resultAt = performance.now();
+  const sc = run.score, isBest = sc > S.best;
+  S.coins += run.coins; if (isBest) S.best = sc;
+  S.runs.push({s: sc, t: Math.round(run.time*10)/10, l: run.lvl}); S.runs = S.runs.slice(-12);
+  save();
+  $("rScore").textContent = sc; $("rBest").hidden = !isBest;
+  $("rWorld").textContent = Core.WORLDS[Core.worldIndex(sc)].name;
+  $("rCoins").textContent = "+" + run.coins + " coins";
+  $("rTime").textContent = Math.round(run.time) + "s survived";
+  $("rBestVal").textContent = "Best " + S.best;
+  $("rAuto").textContent = S.mode === "auto" ? "Auto level is now " + autoLevel() + " of 10" : (run.near ? run.near + " " + G.nearWord + ", top combo " + run.best : "");
+  $("coinCount").textContent = S.coins;
+  show("result"); $("score").hidden = true; $("combo").textContent = ""; $("powers").innerHTML = "";
+  if (window.InkMoney){ InkMoney.gameplayStop(); const got = run.coins; InkMoney.rewardButton($("inkReward"), { amount: got, min: 15, unit: "coins", grant: n => { S.coins += n; save(); $("rCoins").textContent = "+" + (got + n) + " coins"; $("coinCount").textContent = S.coins; } }); }
+}
+// Between runs a game site may show an ad (InkMoney decides; the app and our own site never do).
+let breaking = false;
+function again(){ if (breaking) return; breaking = true; const go = () => { breaking = false; startRun(); }; if (window.InkMoney) InkMoney.breakTime().then(go, go); else go(); }
+// ---------- input ----------
+cv.addEventListener("pointerdown", e => {
+  if (state !== "play" || !run) return;
+  e.preventDefault();
+  G.down(run, e.clientX, e.clientY, e.pointerId);
+  try { cv.setPointerCapture(e.pointerId); } catch (er) {}
+});
+function lift(e){ if (run && G.up) G.up(run, e.pointerId); }
+cv.addEventListener("pointerup", lift); cv.addEventListener("pointercancel", lift); cv.addEventListener("lostpointercapture", lift);
+window.addEventListener("keydown", e => {
+  if ((e.key === " " || e.key === "Enter") && state === "result" && performance.now() - resultAt > 300){ again(); return; }
+  if (state === "play" && run && G.key) G.key(run, e.key, true);
+});
+window.addEventListener("keyup", e => { if (run && G.key) G.key(run, e.key, false); });
+$("paused").addEventListener("pointerdown", () => { state = "play"; $("paused").hidden = true; });
+document.addEventListener("visibilitychange", () => { if (document.hidden && state === "play"){ state = "paused"; $("paused").hidden = false; G.up && run && G.up(run, "all"); } });
+$("result").addEventListener("pointerup", e => { if (e.target.closest("button")) return; if (performance.now() - resultAt < 300) return; again(); });
+$("rMenu").addEventListener("click", () => { state = "menu"; show("menu"); syncMenu(); });
+$("rShop").addEventListener("click", () => openShop());
+$("play").addEventListener("click", startRun);
+document.querySelectorAll(".mode").forEach(b => b.addEventListener("click", () => { S.mode = b.dataset.mode; save(); syncMenu(); }));
+$("sound").addEventListener("click", () => { S.sound = !S.sound; save(); syncMenu(); beep(660, 0.08); });
+// ---------- shop ----------
+let cat = "color";
+function openShop(){ state = "shop"; show("shop"); renderShop(); }
+$("openShop").addEventListener("click", openShop);
+$("closeShop").addEventListener("click", () => { state = "menu"; show("menu"); syncMenu(); });
+document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => { cat = b.dataset.cat; renderShop(); }));
+function renderShop(){
+  document.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.cat === cat)));
+  const box = $("items"); box.innerHTML = "";
+  G.shop[cat].forEach(it => {
+    const own = S.owned[cat].includes(it.id), on = S.eq[cat] === it.id;
+    const b = document.createElement("button"); b.type = "button"; b.className = "item" + (!own && S.coins < it.price ? " poor" : "");
+    b.setAttribute("aria-pressed", String(on));
+    const c = document.createElement("canvas"); c.width = 112; c.height = 112;
+    const eq = Object.assign({}, S.eq); eq[cat] = it.id;
+    G.preview(c.getContext("2d"), eq, 112, 0.4);
+    const nm = document.createElement("span"); nm.textContent = it.name;
+    const pr = document.createElement("span"); pr.className = "price";
+    if (on) pr.textContent = "Using"; else if (own) pr.textContent = "Owned";
+    else { const ci = document.createElement("span"); ci.className = "ci"; pr.appendChild(ci); pr.appendChild(document.createTextNode(String(it.price))); }
+    b.append(c, nm, pr);
+    b.addEventListener("click", () => {
+      if (own){ S.eq[cat] = it.id; save(); renderShop(); beep(700, 0.07); return; }
+      if (S.coins < it.price){ toast("You need " + (it.price - S.coins) + " more coins"); beep(200, 0.12, "square", 0.04); return; }
+      S.coins -= it.price; S.owned[cat].push(it.id); S.eq[cat] = it.id; save(); renderShop(); syncMenu();
+      toast("Unlocked " + it.name + "!"); beep(660, 0.1, "triangle", 0.07, 1100);
+    });
+    box.appendChild(b);
+  });
+  $("coinCount").textContent = S.coins;
+}
+let toastT = 0;
+function toast(s){ const el = $("toast"); el.textContent = s; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => el.hidden = true, 1600); }
+// ---------- particles ----------
+function drawParts(c, dt){
+  FX.parts = FX.parts.filter(p => (p.t += dt) < p.life);
+  for (const p of FX.parts){
+    p.x += p.vx*dt; p.y += p.vy*dt; const a = 1 - p.t/p.life;
+    c.globalAlpha = a; c.fillStyle = p.col; c.strokeStyle = p.col;
+    if (p.kind === "ring"){ c.lineWidth = 1.5; c.beginPath(); c.arc(p.x, p.y, p.sz*0.8, 0, 7); c.stroke(); }
+    else if (p.kind === "heart"){ const s = p.sz*0.7; c.beginPath(); c.moveTo(p.x, p.y + s); c.bezierCurveTo(p.x - 2*s, p.y - 0.5*s, p.x - 0.8*s, p.y - 1.8*s, p.x, p.y - 0.6*s); c.bezierCurveTo(p.x + 0.8*s, p.y - 1.8*s, p.x + 2*s, p.y - 0.5*s, p.x, p.y + s); c.fill(); }
+    else if (p.kind === "star"){ const s = p.sz*0.8; c.fillRect(p.x - s, p.y - 0.7, 2*s, 1.4); c.fillRect(p.x - 0.7, p.y - s, 1.4, 2*s); }
+    else { c.beginPath(); c.arc(p.x, p.y, p.sz*0.7, 0, 7); c.fill(); }
+  }
+  c.globalAlpha = 1;
+  FX.texts = FX.texts.filter(tx => (tx.t += dt) < 0.9);
+  c.textAlign = "center"; c.textBaseline = "middle";
+  const fs = Math.max(15, Math.min(22, FX.W/20));
+  for (const tx of FX.texts){ c.globalAlpha = 1 - tx.t/0.9; c.font = "700 " + fs + "px " + '"' + G.fontName + '", sans-serif'; c.fillStyle = "rgba(0,0,0,.35)"; c.fillText(tx.s, tx.x, tx.y - tx.t*40 + 2); c.fillStyle = tx.col; c.fillText(tx.s, tx.x, tx.y - tx.t*40); }
+  c.globalAlpha = 1;
+}
+function updateHud(r){
+  $("score").firstChild.nodeValue = r.score;
+  $("coinCount").textContent = S.coins + r.coins;
+  $("combo").textContent = r.combo >= 4 ? "Combo " + r.combo + (Core.mult(r) > 1 ? "  x" + Core.mult(r) : "") : "";
+  const html = G.powers(r).map(p => '<span class="pw" style="color:' + p[1] + '">' + p[0] + "</span>").join("");
+  if ($("powers").innerHTML !== html) $("powers").innerHTML = html;
+}
+// ---------- loop ----------
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - lastT)/1000 || 0.016); lastT = now;
+  const t = now/1000;
+  cx.setTransform(FX.DPR, 0, 0, FX.DPR, 0, 0);
+  let r = run, eq = S.eq, demo = false;
+  if (state === "menu" || state === "shop" || (!run && state !== "play")){
+    if (!menuRun || (!menuRun.alive && menuRun.deadT > 0.6)) menuRun = Core.createRun({level: 3, seed: (Math.random()*1e9) | 0});
+    for (let i = 0; i < 4; i++) Core.step(menuRun, dt/4, G.autopilot(menuRun));
+    menuRun.events = []; r = menuRun; eq = DEF.eq; demo = true;
+  }
+  if (state === "play" && run){
+    for (let i = 0; i < 4; i++) Core.step(run, dt/4, G.control(run));
+    if (!run.alive && run.deadT >= 0.25 && !endHandled) endRun();
+  } else if (state === "result" && run && !run.alive){ run.deadT += dt; }
+  if (!r) return;
+  if (!demo){ const wi = Core.worldIndex(r.score); if (wi !== worldI){ worldI = wi; bannerT = 2; G.world && G.world(wi); beep(392, 0.15, "triangle", 0.06, 784); } }
+  else G.world && G.world(0, true);
+  cx.save();
+  if (FX.shakeT > 0){ FX.shakeT -= dt; cx.translate((Math.random() - 0.5)*8, (Math.random() - 0.5)*8); }
+  G.draw(cx, r, t, dt, eq, demo);
+  if (!demo){ for (const e of r.events) G.event(e, r); r.events = []; }
+  drawParts(cx, dt);
+  if (r.slow > 0){ cx.fillStyle = "rgba(180,140,255,.12)"; cx.fillRect(0, 0, FX.W, FX.H); }
+  if (FX.flashT > 0){ FX.flashT -= dt; cx.fillStyle = "rgba(255,255,255,.6)"; cx.fillRect(0, 0, FX.W, FX.H); }
+  if (!demo && state === "play" && bannerT > 0){
+    bannerT -= dt; cx.globalAlpha = Math.min(1, bannerT); cx.textAlign = "center"; cx.textBaseline = "middle";
+    const fs = Math.max(22, Math.min(34, FX.W/14));
+    cx.font = "700 " + fs + "px " + '"' + G.fontName + '", sans-serif'; cx.fillStyle = "rgba(0,0,0,.35)"; cx.fillText(Core.WORLDS[worldI].name, FX.W/2, FX.H*G.bannerY + 3);
+    cx.fillStyle = "#fff"; cx.fillText(Core.WORLDS[worldI].name, FX.W/2, FX.H*G.bannerY); cx.globalAlpha = 1;
+  }
+  cx.restore();
+  if (state === "play" && run) updateHud(run);
+  if (state === "shop"){ const pc = $("preview"); G.preview(pc.getContext("2d"), S.eq, 300, t); }
+}
+syncMenu(); show("menu");
+if (window.InkMoney){ InkMoney.init({ game: String(G.store).split(".")[0] }); InkMoney.toast = toast; InkMoney.menuBar($("inkMenu")); InkMoney.loaded(); }
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
