@@ -6,8 +6,9 @@
 <meta name="theme-color" content="#3b2357">
 <meta name="format-detection" content="telephone=no">
 <link rel="stylesheet" href="fonts/fonts.css">
+<script src="ink-config.js"></script>
 <script src="native.js"></script>
-<meta name="game-build" content="2026-12-09T20:10:00Z">
+<meta name="game-build" content="2026-12-09T22:08:13Z">
 <title>Dash Bounce</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
@@ -117,6 +118,7 @@ html, body { margin: 0; padding: 0; background: #3b2357; overscroll-behavior: no
       <button class="btn" id="play" type="button">Play</button>
     </div>
     <button class="btn alt" id="openShop" type="button">Customize your guy</button>
+    <div id="inkMenu"></div>
   </div>
 </div>
 
@@ -146,6 +148,7 @@ html, body { margin: 0; padding: 0; background: #3b2357; overscroll-behavior: no
     <div class="big" id="finalScore">0</div>
     <div class="newbest" id="newBest" hidden>New best!</div>
     <div class="stats"><span id="finalBest">Best 0</span><span id="finalGems">+0 gems</span></div>
+    <div id="inkReward"></div>
   </div>
   <div class="stack">
     <p class="retry-hint" id="tip"></p>
@@ -157,6 +160,329 @@ html, body { margin: 0; padding: 0; background: #3b2357; overscroll-behavior: no
 
 <div class="toast" id="toast" hidden></div>
 
+<script id="ink-money">
+/* InkMoney: the money layer shared by every InkSpark Studio game.
+ * One copy is inlined into each game page by money/inline.js. The same page runs in four places:
+ *   app         the Android app (Capacitor). Reward videos come from Google AdMob, the Ad-free pass from Google Play Billing.
+ *               The app sets window.INK_APP (ink-config.js, made from the app's ads.json) before the game loads.
+ *   crazygames  the CrazyGames build (window.INK_PORTAL = 'crazygames', with their SDK). Their ads, no shop link, no purchases.
+ *   poki        the Poki build (window.INK_PORTAL = 'poki', with their SDK). Same rules.
+ *   web         games.inksparkstudio.com and anywhere else: no ads, no purchases, just the shop link.
+ * Every call is safe in every place: whatever isn't available simply resolves false or does nothing,
+ * so an older app without the ad plugins, or a browser, keeps working exactly as before.
+ */
+(function () {
+  if (window.InkMoney) return;
+  var Cap = window.Capacitor;
+  var native = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
+  var APP = window.INK_APP || {};
+  var portal = String(window.INK_PORTAL || '');
+  var mode = native ? 'app' : (portal === 'crazygames' || portal === 'poki') ? portal : 'web';
+  var SHOP = 'https://inksparkstudio.com/';
+  var AF_KEY = 'inkspark-adfree';
+  var cfg = { game: '', name: '' };
+  var listeners = [];
+
+  function plugin(name) {
+    try {
+      if (!native || !Cap.isPluginAvailable || !Cap.isPluginAvailable(name)) return null;
+      return Cap.registerPlugin ? Cap.registerPlugin(name) : (Cap.Plugins && Cap.Plugins[name]) || null;
+    } catch (e) { return null; }
+  }
+  var AdMob = APP.rewardedId ? plugin('AdMob') : null;
+  var Pay = APP.adFreeProduct ? plugin('NativePurchases') : null;
+
+  var st = {
+    adFree: false, adsReady: false, adLoaded: false, loading: false,
+    privacyRequired: false, price: '', canBuy: false, sdk: null, busy: false
+  };
+  try { st.adFree = mode === 'app' && localStorage.getItem(AF_KEY) === '1'; } catch (e) {}
+  function changed() { listeners.forEach(function (f) { try { f(api.state()); } catch (e) {} }); }
+  function setAdFree(v) {
+    st.adFree = !!v;
+    try { if (v) localStorage.setItem(AF_KEY, '1'); else localStorage.removeItem(AF_KEY); } catch (e) {}
+    changed();
+  }
+
+  /* ---------- App: AdMob rewarded videos ---------- */
+  function preload() {
+    if (!AdMob || !st.adsReady || st.adLoaded || st.loading) return;
+    st.loading = true;
+    AdMob.prepareRewardVideoAd({ adId: APP.rewardedId, isTesting: !!APP.testAds, immersiveMode: true })
+      .then(function () { st.adLoaded = true; st.loading = false; changed(); },
+            function () { st.loading = false; setTimeout(preload, 30000); });
+  }
+  function startAds() {
+    if (!AdMob) return;
+    AdMob.initialize({ initializeForTesting: !!APP.testAds, tagForChildDirectedTreatment: false,
+                       tagForUnderAgeOfConsent: false, maxAdContentRating: 'ParentalGuidance' })
+      .then(function () { return AdMob.requestConsentInfo({}); })
+      .then(function (info) {
+        if (info && info.status === 'REQUIRED' && info.isConsentFormAvailable) return AdMob.showConsentForm();
+        return info;
+      })
+      .then(function (info) {
+        st.privacyRequired = !!(info && info.privacyOptionsRequirementStatus === 'REQUIRED');
+        st.adsReady = !info || info.canRequestAds !== false;
+        changed(); preload();
+      })
+      .catch(function () { st.adsReady = true; changed(); preload(); });
+  }
+  function appReward() {
+    if (!AdMob || !st.adsReady) return Promise.resolve(false);
+    var ready = st.adLoaded ? Promise.resolve() :
+      AdMob.prepareRewardVideoAd({ adId: APP.rewardedId, isTesting: !!APP.testAds, immersiveMode: true });
+    return ready.then(function () {
+      st.adLoaded = false;
+      return AdMob.showRewardVideoAd();          // resolves when the player earns the reward
+    }).then(function () { return true; }, function () { return false; })
+      .then(function (ok) { setTimeout(preload, 500); changed(); return ok; });
+  }
+
+  /* ---------- App: Google Play Billing, the Ad-free pass ---------- */
+  function ownsIt(list) {
+    return (list || []).some(function (t) {
+      return t && t.productIdentifier === APP.adFreeProduct && (t.purchaseState == null || String(t.purchaseState) === '1');
+    });
+  }
+  function startBilling() {
+    if (!Pay) return;
+    Pay.isBillingSupported().then(function (r) {
+      if (!r || !r.isBillingSupported) return;
+      st.canBuy = true; changed();
+      Pay.getProduct({ productIdentifier: APP.adFreeProduct, productType: 'inapp' })
+        .then(function (r) { if (r && r.product) { st.price = r.product.priceString || ''; changed(); } }, function () {});
+      // Re-check ownership on every start, so a reinstall or a refund is reflected.
+      Pay.getPurchases({ productType: 'inapp' }).then(function (r) {
+        if (r && r.purchases) setAdFree(ownsIt(r.purchases));
+      }, function () {});
+    }, function () {});
+  }
+  function buyAdFree() {
+    if (!Pay || !st.canBuy) return Promise.resolve(false);
+    return Pay.purchaseProduct({ productIdentifier: APP.adFreeProduct, productType: 'inapp', quantity: 1, isConsumable: false })
+      .then(function (t) {
+        var ok = !!t && (t.purchaseState == null || String(t.purchaseState) === '1');
+        if (ok) setAdFree(true);
+        return ok;
+      }, function (e) {
+        if (e && /ALREADY_OWNED/.test(String(e.code || e.message || ''))) { setAdFree(true); return true; }
+        return false;
+      });
+  }
+  function restore() {
+    if (!Pay) return Promise.resolve(false);
+    return Pay.restorePurchases().catch(function () {}).then(function () {
+      return Pay.getPurchases({ productType: 'inapp' });
+    }).then(function (r) { var own = ownsIt(r && r.purchases); setAdFree(own); return own; }, function () { return st.adFree; });
+  }
+
+  /* ---------- Portals ---------- */
+  function startPortal() {
+    if (mode === 'crazygames' && window.CrazyGames && CrazyGames.SDK) {
+      st.sdk = CrazyGames.SDK.init().then(function () { return true; }, function () { return false; });
+    } else if (mode === 'poki' && window.PokiSDK) {
+      st.sdk = PokiSDK.init().then(function () { return true; }, function () { return true; });
+    } else st.sdk = Promise.resolve(false);
+    st.sdk.then(function (ok) { st.adsReady = ok; changed(); });
+  }
+  function cgAd(kind) {
+    return new Promise(function (res) {
+      try {
+        CrazyGames.SDK.ad.requestAd(kind, {
+          adStarted: function () { api.onAdStart && api.onAdStart(); },
+          adFinished: function () { api.onAdEnd && api.onAdEnd(); res(true); },
+          adError: function () { api.onAdEnd && api.onAdEnd(); res(false); }
+        });
+      } catch (e) { res(false); }
+    });
+  }
+  function pokiAd(kind) {
+    try {
+      var p = kind === 'rewarded'
+        ? PokiSDK.rewardedBreak({ size: 'small', onStart: function () { api.onAdStart && api.onAdStart(); } })
+        : PokiSDK.commercialBreak(function () { api.onAdStart && api.onAdStart(); });
+      return p.then(function (ok) { api.onAdEnd && api.onAdEnd(); return kind === 'rewarded' ? !!ok : true; },
+                    function () { api.onAdEnd && api.onAdEnd(); return false; });
+    } catch (e) { return Promise.resolve(false); }
+  }
+  function portalAd(kind) {
+    return (st.sdk || Promise.resolve(false)).then(function (ok) {
+      if (!ok) return false;
+      return mode === 'crazygames' ? cgAd(kind === 'rewarded' ? 'rewarded' : 'midgame') : pokiAd(kind);
+    });
+  }
+  var playing = false, watchedReward = false;
+  function gameplay(on) {
+    if (on === playing) return;
+    playing = on;
+    (st.sdk || Promise.resolve(false)).then(function (ok) {
+      if (!ok) return;
+      try {
+        if (mode === 'crazygames') { if (on) CrazyGames.SDK.game.gameplayStart(); else CrazyGames.SDK.game.gameplayStop(); }
+        if (mode === 'poki') { if (on) PokiSDK.gameplayStart(); else PokiSDK.gameplayStop(); }
+      } catch (e) {}
+    });
+  }
+
+  /* ---------- Look ---------- */
+  var css = '' +
+    '.ink-bar{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px;pointer-events:auto}' +
+    '.ink-pill{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;cursor:pointer;' +
+      'font:800 13px/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;background:rgba(20,16,40,.55);' +
+      'border:1.5px solid rgba(255,255,255,.35);border-radius:999px;padding:8px 13px;text-decoration:none;' +
+      'letter-spacing:.01em;-webkit-tap-highlight-color:transparent}' +
+    '.ink-pill:active{transform:scale(.96)}' +
+    '.ink-pill .ink-dot{width:9px;height:9px;border-radius:50%;background:#FF4FA3;box-shadow:5px 0 0 -1px #FFD23F}' +
+    '.ink-reward{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;' +
+      'margin:12px auto 0;max-width:320px;width:100%;font:800 16px/1.15 system-ui,-apple-system,"Segoe UI",sans-serif;' +
+      'color:#1E1B4B;background:#FFD23F;border:2.5px solid #1E1B4B;border-radius:16px;padding:12px 16px;' +
+      'box-shadow:0 4px 0 #1E1B4B;text-align:center;-webkit-tap-highlight-color:transparent;pointer-events:auto}' +
+    '.ink-reward:active{transform:translateY(3px);box-shadow:0 1px 0 #1E1B4B}' +
+    '.ink-reward[disabled]{opacity:.6;cursor:default}' +
+    '.ink-reward .ink-play{display:inline-block;width:0;height:0;border-left:11px solid #1E1B4B;border-top:7px solid transparent;border-bottom:7px solid transparent}' +
+    '.ink-reward.ink-done{background:#34D399}';
+  function addCss() {
+    if (document.getElementById('ink-money-css')) return;
+    var s = document.createElement('style'); s.id = 'ink-money-css'; s.textContent = css;
+    (document.head || document.documentElement).appendChild(s);
+  }
+  function stop(e) { e.stopPropagation(); }
+  function guard(el) { ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click'].forEach(function (t) { el.addEventListener(t, stop); }); }
+
+  function shopUrl(where) {
+    return SHOP + '?utm_source=inkspark-games&utm_medium=' + encodeURIComponent(mode) +
+      '&utm_campaign=' + encodeURIComponent(cfg.game || 'game') + (where ? '&utm_content=' + encodeURIComponent(where) : '');
+  }
+  function openShop(where) {
+    var url = shopUrl(where);
+    if (mode === 'app') { window.location.href = url; return; }   // the app hands outside links to the phone's browser
+    var w = window.open(url, '_blank', 'noopener'); if (!w) window.location.href = url;
+  }
+
+  /* The small row under the menu: shop link, Ad-free pass, privacy choices. */
+  function menuBar(parent) {
+    if (!parent) return null;
+    addCss();
+    var bar = document.createElement('div'); bar.className = 'ink-bar'; guard(bar);
+    function render() {
+      bar.innerHTML = '';
+      if (api.shopLinks()) {
+        var a = document.createElement('a'); a.className = 'ink-pill'; a.href = shopUrl('menu');
+        if (mode !== 'app') { a.target = '_blank'; a.rel = 'noopener'; }
+        a.innerHTML = '<span class="ink-dot"></span>InkSpark Studio shop';
+        bar.appendChild(a);
+      }
+      if (mode === 'app' && st.canBuy && !st.adFree) {
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'ink-pill';
+        b.textContent = 'Go ad-free' + (st.price ? ' ' + st.price : '');
+        b.addEventListener('click', function () { buyAdFree().then(function (ok) { if (ok) toastMsg('Ad-free pass unlocked. Thank you!'); }); });
+        bar.appendChild(b);
+      }
+      if (mode === 'app' && st.canBuy && !st.adFree) {
+        var r = document.createElement('button'); r.type = 'button'; r.className = 'ink-pill'; r.textContent = 'Restore';
+        r.addEventListener('click', function () { restore().then(function (own) { toastMsg(own ? 'Ad-free pass restored.' : 'No Ad-free pass found on this Google account.'); }); });
+        bar.appendChild(r);
+      }
+      if (mode === 'app' && st.privacyRequired && AdMob) {
+        var p = document.createElement('button'); p.type = 'button'; p.className = 'ink-pill'; p.textContent = 'Privacy choices';
+        p.addEventListener('click', function () { AdMob.showPrivacyOptionsForm().catch(function () {}); });
+        bar.appendChild(p);
+      }
+      bar.hidden = !bar.firstChild;
+    }
+    render(); listeners.push(render);
+    parent.appendChild(bar);
+    return bar;
+  }
+
+  /* The game-over button. opts: { amount, min, unit, grant(amount) }: offers max(amount, min); grant adds the coins and saves. */
+  function rewardButton(parent, opts) {
+    if (!parent) return null;
+    addCss();
+    var btn = parent.querySelector('.ink-reward');
+    if (!btn) { btn = document.createElement('button'); btn.type = 'button'; btn.className = 'ink-reward'; guard(btn); parent.appendChild(btn); }
+    var amount = Math.max(Math.round(opts.min || 0), Math.round(opts.amount || 0)), unit = opts.unit || 'coins', used = false;
+    btn.classList.remove('ink-done'); btn.disabled = false;
+    function label() {
+      btn.innerHTML = st.adFree ? 'Double it: +' + amount + ' ' + unit
+        : '<span class="ink-play"></span>Watch a video: +' + amount + ' ' + unit;
+    }
+    function sync() { if (!used) { btn.hidden = !(amount > 0 && api.canReward()); label(); } }
+    btn.onclick = function () {
+      if (used || st.busy) return;
+      st.busy = true; btn.disabled = true;
+      api.reward('double').then(function (ok) {
+        st.busy = false;
+        if (ok) {
+          used = true;
+          try { opts.grant(amount); } catch (e) {}
+          btn.classList.add('ink-done'); btn.innerHTML = '+' + amount + ' ' + unit + ' added!';
+        } else { btn.disabled = false; toastMsg('No video right now. Try again in a moment.'); sync(); }
+      });
+    };
+    if (!btn._inkSync) listeners.push(function () { if (btn._inkSync) btn._inkSync(); });
+    btn._inkSync = sync; sync();
+    return btn;
+  }
+
+  function toastMsg(s) {
+    if (api.toast) { api.toast(s); return; }
+    var t = document.getElementById('ink-toast');
+    if (!t) { t = document.createElement('div'); t.id = 'ink-toast'; t.style.cssText = 'position:fixed;left:50%;bottom:calc(24px + max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)));transform:translateX(-50%);z-index:99;background:rgba(20,16,40,.9);color:#fff;font:700 14px system-ui,sans-serif;padding:10px 16px;border-radius:12px;max-width:86vw;text-align:center;pointer-events:none'; document.body.appendChild(t); }
+    t.textContent = s; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(function () { t.hidden = true; }, 2200);
+  }
+
+  var api = {
+    version: 1,
+    mode: mode,
+    init: function (o) { for (var k in o) cfg[k] = o[k]; return api; },
+    state: function () { return { mode: mode, adFree: st.adFree, adsReady: st.adsReady, adLoaded: st.adLoaded, canBuy: st.canBuy, price: st.price, privacyRequired: st.privacyRequired, admob: !!AdMob, billing: !!Pay }; },
+    onChange: function (f) { listeners.push(f); },
+    /* true when a reward can be given now (ad-free pass, a ready ad network, or a portal SDK). */
+    canReward: function () {
+      if (mode === 'app') return st.adFree || (!!AdMob && st.adsReady);
+      if (mode === 'crazygames' || mode === 'poki') return st.adsReady;
+      return false;
+    },
+    reward: function () {
+      if (mode === 'app') return st.adFree ? Promise.resolve(true) : appReward();
+      if (mode === 'crazygames' || mode === 'poki') return portalAd('rewarded').then(function (ok) { if (ok) watchedReward = true; return ok; });
+      return Promise.resolve(false);
+    },
+    /* Call between runs ("play again"). Portals may show an ad here (they decide how often); the app and web never do. */
+    breakTime: function () {
+      // A portal never gets a break ad right after the player chose a reward video on the same screen.
+      if (watchedReward) { watchedReward = false; return Promise.resolve(); }
+      if (mode === 'crazygames' || mode === 'poki') return portalAd('break').then(function () {});
+      return Promise.resolve();
+    },
+    gameplayStart: function () { watchedReward = false; gameplay(true); },
+    gameplayStop: function () { gameplay(false); },
+    loaded: function () {
+      (st.sdk || Promise.resolve(false)).then(function (ok) {
+        if (!ok) return;
+        try { if (mode === 'poki') PokiSDK.gameLoadingFinished(); if (mode === 'crazygames') CrazyGames.SDK.game.loadingStop(); } catch (e) {}
+      });
+    },
+    shopLinks: function () { return mode === 'app' || mode === 'web'; },
+    shopUrl: shopUrl,
+    openShop: openShop,
+    buyAdFree: buyAdFree,
+    restore: restore,
+    menuBar: menuBar,
+    rewardButton: rewardButton,
+    toast: null,
+    onAdStart: null,
+    onAdEnd: null
+  };
+  window.InkMoney = api;
+
+  if (mode === 'app') { startAds(); startBilling(); }
+  else if (mode !== 'web') startPortal();
+})();
+
+</script>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
@@ -422,7 +748,7 @@ html, body { margin: 0; padding: 0; background: #3b2357; overscroll-behavior: no
   ui.sound.addEventListener('click', e => { stop(e); soundOn = !soundOn; store.set('sound', soundOn); paintSound(); if (soundOn) beep(660, .08, 'triangle'); });
   document.querySelectorAll('.mode').forEach(b => b.addEventListener('click', e => { stop(e); mode = b.dataset.mode; store.set('mode', mode); paintModes(); beep(520, .06, 'triangle', .06); }));
   $('play').addEventListener('click', e => { stop(e); start(); });
-  $('again').addEventListener('click', e => { stop(e); start(); });
+  $('again').addEventListener('click', e => { stop(e); again(); });
   $('toMenu').addEventListener('click', e => { stop(e); showMenu(); });
   $('openShop').addEventListener('click', e => { stop(e); openShop(); });
   $('closeShop').addEventListener('click', e => { stop(e); ui.shop.hidden = true; ui.menu.hidden = false; });
@@ -475,8 +801,12 @@ html, body { margin: 0; padding: 0; background: #3b2357; overscroll-behavior: no
   // ---------- flow ----------
   function hideAll() { ui.menu.hidden = ui.shop.hidden = ui.over.hidden = true; }
   function showMenu() { state = 'menu'; hideAll(); ui.menu.hidden = false; ui.score.hidden = true; ui.powers.innerHTML = ''; paintModes(); paintWallet(); reset(); }
+  // Between runs a game site may show an ad (InkMoney decides; the app and our own site never do).
+  let breaking = false;
+  function again() { if (breaking) return; breaking = true; const go = () => { breaking = false; start(); }; if (window.InkMoney) InkMoney.breakTime().then(go, go); else go(); }
   function start() {
     P = modeParams(mode); reset(); state = 'play'; hideAll();
+    if (window.InkMoney) InkMoney.gameplayStart();
     ui.score.hidden = false; setScore(0); paintWallet();
     beep(440, .1, 'triangle'); beep(660, .12, 'triangle', .1, 0, .09);
   }
@@ -489,6 +819,7 @@ html, body { margin: 0; padding: 0; background: #3b2357; overscroll-behavior: no
       burst(g.x, g.y, '#78d2ff', 24, 260); pop(g.x, g.y - 40, 'Saved!', '#78d2ff'); beep(300, .2, 'triangle', .1, 400); buzz(20); return;
     }
     state = 'over'; overAt = performance.now();
+    if (window.InkMoney) InkMoney.gameplayStop();
     g.shake = reduceMotion ? 0 : 16; g.flash = 1;
     burst(g.x, g.y, colorOf(skin.color), 34, 320, 60); burst(g.x, g.y, '#fff8ef', 14, 220, 60);
     beep(240, .3, 'sawtooth', .12, -180); buzz([30, 40, 60]);
@@ -503,6 +834,7 @@ html, body { margin: 0; padding: 0; background: #3b2357; overscroll-behavior: no
       ui.newBest.hidden = !isBest;
       ui.tip.textContent = 'Tip: ' + (how === 'fall' && g.t < 20 ? 'tap again in the air for a double jump.' : TIPS[Math.floor(Math.random() * TIPS.length)]);
       ui.score.hidden = true; ui.powers.innerHTML = ''; ui.over.hidden = false; paintWallet();
+      if (window.InkMoney) { const got = g.gemsRun; InkMoney.rewardButton($('inkReward'), { amount: got, min: 5, unit: 'gems', grant: n => { wallet += n; store.set('wallet', wallet); ui.finalGems.textContent = `+${got + n} gems (${wallet} total)`; paintWallet(); } }); }
     }, 260);
   }
   function jump() {
@@ -517,7 +849,7 @@ html, body { margin: 0; padding: 0; background: #3b2357; overscroll-behavior: no
   function onTap(e) {
     if (e) e.preventDefault();
     if (state === 'play') jump();
-    else if (state === 'over' && performance.now() - overAt > 450) start();
+    else if (state === 'over' && performance.now() - overAt > 450) again();
   }
   cv.addEventListener('pointerdown', onTap);
   ui.over.addEventListener('pointerdown', onTap);
@@ -806,6 +1138,7 @@ html, body { margin: 0; padding: 0; background: #3b2357; overscroll-behavior: no
   window.__dash = { get state() { return state; }, get g() { return g; }, tap: onTap, start, setMode: m => { mode = m; } };
   window.addEventListener('resize', resize);
   resize(); paintSound(); showMenu();
+  if (window.InkMoney) { InkMoney.init({ game: 'dashbounce' }); InkMoney.toast = toast; InkMoney.menuBar($('inkMenu')); InkMoney.loaded(); }
   requestAnimationFrame(t => { last = t; frame(t); });
 })();
 </script>
