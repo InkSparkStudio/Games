@@ -2,6 +2,8 @@
 
 Web copies of the games, published with GitHub Pages at https://games.inksparkstudio.com/
 
+The home page (`index.html`, with `icons/` and `favicon.svg`) lists every game, plays each one in an in-page player (`#play=<folder>` links open a game directly), links to the InkSpark Studio shop, and has a light, dark and automatic theme. To add a game, add its folder and one line to the `GAMES` list in `index.html`, plus a 256 px icon in `icons/`.
+
 - `shardkeep/` – Shardkeep
 - `dashbounce/` – Dash Bounce
 - `orbithop/` – Orbit Hop
