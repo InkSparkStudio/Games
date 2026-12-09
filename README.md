@@ -1,6 +1,6 @@
 # games
 
-Web copies of Ryan's games, published with GitHub Pages at https://rhaddaddy.github.io/games/
+Web copies of the games, published with GitHub Pages at https://games.inksparkstudio.com/
 
 - `shardkeep/` – Shardkeep
 - `dashbounce/` – Dash Bounce
