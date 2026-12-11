@@ -61,6 +61,8 @@
   /* ---------- Back button and app lifecycle ---------- */
   if (App) {
     App.addListener('backButton', function () {
+      // InkPlus store / daily / keep-going sheet open: back closes it (the keep-going offer counts as No thanks).
+      if (window.InkPlus && InkPlus.isOpen && InkPlus.isOpen()) { InkPlus.close(); return; }
       if (visible($('shop'))) { press('closeShop'); return; }
       if (visible($('result'))) { press('rMenu'); return; }
       // Menu, or in the middle of a run: leave the app (Android keeps it in the background).

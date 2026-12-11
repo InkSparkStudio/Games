@@ -60,6 +60,8 @@
   /* ---------- Back button and app lifecycle ---------- */
   if (App) {
     App.addListener('backButton', function () {
+      // InkPlus store / daily / keep-going sheet open: back closes it (the keep-going offer counts as No thanks).
+      if (window.InkPlus && InkPlus.isOpen && InkPlus.isOpen()) { InkPlus.close(); return; }
       // Each open screen's own "back" button, most specific first.
       if (visible($('scrPause'))) { press('pResume'); return; }
       if (visible($('scrShop'))) { press('sBack'); return; }

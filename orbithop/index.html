@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="fonts/fonts.css">
 <script src="ink-config.js"></script>
 <script src="native.js"></script>
-<meta name="game-build" content="2026-12-09T23:52:57Z">
+<meta name="game-build" content="2026-12-11T19:09:57Z">
 <title>Orbit Hop</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
@@ -78,6 +78,11 @@ button:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
 .item.poor .price { color: #ff9a8a; }
 .item[aria-pressed="true"] { border-color: var(--gold); background: rgba(255,210,63,.14); }
 .toast { position: fixed; left: 50%; bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)) + 24px); transform: translateX(-50%); background: var(--ink); color: #1b1240; font-weight: 800; padding: 10px 18px; border-radius: 999px; pointer-events: none; max-width: calc(100% - 32px); text-align: center; }
+#menu { overflow-y: auto; touch-action: pan-y; }
+#inkPlus, #inkPlusRes { width: 100%; }
+.toast { z-index: 99; }
+.item.gated { opacity: .85; }
+.item.gated .price { color: var(--gold); }
 @media (prefers-reduced-motion: reduce) { .btn:active { transform: none; } }
 </style>
 <style id="app-shell">
@@ -112,6 +117,7 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
       </div>
       <p class="mode-note" id="modeNote"></p>
     </div>
+    <div id="inkPlus"></div>
     <button class="btn" id="play" type="button">Play</button>
     <button class="btn alt" id="openShop" type="button">Customize your spark</button>
     <div id="inkMenu"></div>
@@ -141,6 +147,7 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     <div class="big" id="finalScore">0</div>
     <div class="newbest" id="newBest" hidden>New best!</div>
     <div class="stats"><span id="finalBest">Best 0</span><span id="finalStars">+0 stars</span></div>
+    <div id="inkPlusRes"></div>
     <div id="inkReward"></div>
   </div>
   <div class="stack">
@@ -568,6 +575,790 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
 })();
 
 </script>
+<script id="ink-plus">
+/* InkPlus: the in-game economy shared by every InkSpark Studio game.
+ * One copy is inlined into each game page by money/inline.js (as <script id="ink-plus">, after InkMoney).
+ *
+ * What it gives a game:
+ *   - player level + XP (endless levels; higher levels unlock better upgrades, boosters and looks)
+ *   - permanent upgrades bought with the game's own currency
+ *   - boosters (single-run consumables: Extra Life, Shield, Coin Rush, Slow Start, Double XP, ...)
+ *   - a "keep going?" offer when you die (use an Extra Life, pay currency, or watch a video)
+ *   - a 14-day login streak with a chest on day 7 and a grand prize on day 14 (miss a day and it starts over)
+ *   - currency packs, a one-time Starter Pack and a Booster Bundle for real money, Android app only (Google Play Billing)
+ *
+ * The currency itself stays in the game's own save (its own localStorage key), so nothing can be spent across games.
+ * InkPlus keeps its own data in localStorage 'inkplus.<game>'.
+ *
+ * Where it runs (same rules as InkMoney):
+ *   app         real purchases through Google Play Billing (@capgo/native-purchases), products listed in INK_APP.iap
+ *               If INK_APP.iapTest is true and the store has no such product yet, a purchase is simulated (marked TEST).
+ *   web         no real-money purchases; the Coins tab says packs are in the Android app.
+ *   crazygames / poki  no purchases and no mention of them.
+ *   Test purchases can also be turned on in a browser with localStorage 'inkplus-test' = '1' (for checking the flow).
+ *
+ * Kind-to-players rules this code keeps (don't undo):
+ *   - Nothing ever blocks play. Every offer has a plain "No thanks" and closes on its own choice.
+ *   - Purchases have fixed, listed contents. No random rewards, no fake countdowns, no "limited time" wording.
+ *   - The Starter Pack card shows at most once every 2 days, 4 times in total, only after the 3rd run, and only where it can be bought.
+ *   - The death offer only appears when the run was worth continuing (12+ seconds or 40%+ of your best), at most twice per run.
+ *   - Everything can be earned by playing: run coins, level-up gifts, login streak, free videos.
+ */
+(function () {
+  if (window.InkPlus) return;
+  var Cap = window.Capacitor;
+  var native = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
+  var APP = window.INK_APP || {};
+  var portal = String(window.INK_PORTAL || '');
+  var mode = native ? 'app' : (portal === 'crazygames' || portal === 'poki') ? portal : 'web';
+  var testFlag = false;
+  try { testFlag = localStorage.getItem('inkplus-test') === '1'; } catch (e) {}
+
+  function plugin(name) {
+    try {
+      if (!native || !Cap.isPluginAvailable || !Cap.isPluginAvailable(name)) return null;
+      return Cap.registerPlugin ? Cap.registerPlugin(name) : (Cap.Plugins && Cap.Plugins[name]) || null;
+    } catch (e) { return null; }
+  }
+
+  /* ---------- Catalog ---------- */
+  // Real-money products. Product ids are the same in every app (each app is its own Play listing).
+  var PACKS = [
+    { id: 'coins_small',  kind: 'coins', amount: 500,  usd: '$0.99', name: 'Pouch' },
+    { id: 'coins_medium', kind: 'coins', amount: 1800, usd: '$2.99', name: 'Sack', bonusVs: 1500 },
+    { id: 'coins_large',  kind: 'coins', amount: 3500, usd: '$4.99', name: 'Chest', bonusVs: 2500 },
+    { id: 'coins_huge',   kind: 'coins', amount: 8000, usd: '$9.99', name: 'Vault', bonusVs: 5000 }
+  ];
+  var STARTER = { id: 'starter_pack', usd: '$1.99', coins: 1000, items: { life: 3, shield: 3, rush: 2 }, once: true };
+  var BUNDLE  = { id: 'booster_bundle', usd: '$2.99', items: { life: 5, shield: 5, rush: 5, xp: 5 } };
+
+  // Default boosters. A game turns some off or renames them in init({ boosters }).
+  var BOOSTERS = {
+    life:   { name: 'Extra Life',  desc: 'Come back once when you lose.', price: 120, lvl: 1, icon: 'heart',  col: '#ff5a7a' },
+    shield: { name: 'Shield',      desc: 'Start the run protected.',      price: 80,  lvl: 2, icon: 'shield', col: '#4ad0ff' },
+    rush:   { name: 'Coin Rush',   desc: 'Double {cur} this run.',        price: 100, lvl: 3, icon: 'coin2',  col: '#ffcf3a' },
+    slowmo: { name: 'Slow Start',  desc: 'Slow motion for the first seconds.', price: 80, lvl: 4, icon: 'clock', col: '#b48cff' },
+    xp:     { name: 'Double XP',   desc: 'Twice the XP this run.',        price: 60,  lvl: 5, icon: 'star',   col: '#34d399' }
+  };
+  var BOOSTER_ORDER = ['life', 'shield', 'rush', 'slowmo', 'xp'];
+
+  // Default permanent upgrades. costs[i] buys tier i+1; locks[i] is the level needed for tier i+1.
+  var UPGRADES = {
+    coinValue: { name: '{Cur} Value',     desc: '+10% {cur} from every run per level.', costs: [150, 350, 700, 1200, 2000], locks: [1, 3, 6, 10, 15], icon: 'coin' },
+    powerTime: { name: 'Longer Power-ups', desc: 'Power-ups last 12% longer per level.', costs: [200, 400, 800, 1300, 2100], locks: [2, 4, 8, 12, 18], icon: 'bolt' },
+    startMagnet: { name: 'Head-start Magnet', desc: 'Start each run with a magnet (+2s per level).', costs: [250, 500, 900, 1400, 2200], locks: [3, 5, 9, 14, 20], icon: 'magnet' },
+    xpBoost:   { name: 'Fast Learner',    desc: '+10% XP per level.', costs: [300, 700, 1500], locks: [2, 7, 12], icon: 'star' }
+  };
+  var UPGRADE_ORDER = ['coinValue', 'powerTime', 'startMagnet', 'xpBoost'];
+
+  // 14-day login track. Coins are scaled by the game's economy factor.
+  var DAILY = [
+    { c: 50 }, { b: { shield: 1 } }, { c: 100 }, { b: { rush: 1 } }, { c: 150 }, { b: { life: 1 } },
+    { c: 400, b: { life: 2 }, x: 'streak7', big: 1 },
+    { c: 100 }, { b: { shield: 2 } }, { c: 200 }, { b: { rush: 2 } }, { c: 250 }, { b: { life: 2 } },
+    { c: 1000, b: { life: 2, shield: 2, rush: 2, xp: 2 }, x: 'streak14', big: 2 }
+  ];
+
+  /* ---------- State ---------- */
+  var cfg = null, KEY = '', D = null, listeners = [], cur = null, prices = {}, canBuy = false, Pay = null;
+  function today(off) { var d = new Date(Date.now() + (off || 0)*86400000); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function dayDiff(a, b) { // whole days from a to b (local dates)
+    if (!a || !b) return 999;
+    var pa = a.split('-'), pb = b.split('-');
+    return Math.round((new Date(+pb[0], pb[1] - 1, +pb[2]) - new Date(+pa[0], pa[1] - 1, +pa[2]))/86400000);
+  }
+  function load() {
+    var def = { lvl: 1, xp: 0, total: 0, up: {}, inv: {}, sel: [], st: { day: 0, last: '', count: 0, best: 0, shown: '' },
+      offer: { shown: [], bought: false }, runs: 0, seen: [], newUnlock: false, freeVid: { d: '', n: 0 }, tokens: [], x: {} };
+    try { D = Object.assign(def, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { D = def; }
+    D.st = Object.assign(def.st, D.st || {}); D.offer = Object.assign({ shown: [], bought: false }, D.offer || {});
+    D.up = D.up || {}; D.inv = D.inv || {}; D.sel = (D.sel || []).filter(function (b) { return !!cfg.boosters[b]; });
+  }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(D)); } catch (e) {} }
+  function changed() { save(); listeners.forEach(function (f) { try { f(); } catch (e) {} }); }
+
+  function nice(n) { // round scaled amounts to friendly numbers
+    if (n < 100) return Math.max(5, Math.round(n/5)*5);
+    if (n < 1000) return Math.round(n/10)*10;
+    return Math.round(n/50)*50;
+  }
+  function k(n) { return nice(n*(cfg.econ || 1)); }
+  function fmt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function cur1(n) { return n === 1 ? cfg.currency.one : cfg.currency.name; }
+  function sub(s) { return String(s).split('{cur}').join(cfg.currency.name.toLowerCase()).split('{Cur}').join(cfg.currency.one); }
+
+  /* ---------- Wallet (the game's own currency) ---------- */
+  function coins() { try { return Math.max(0, Math.floor(+cfg.wallet.get() || 0)); } catch (e) { return 0; } }
+  function addCoins(n) { if (!n) return; try { cfg.wallet.add(n); } catch (e) {} }
+  function spend(n) { if (coins() < n) return false; addCoins(-n); return true; }
+
+  /* ---------- Levels ---------- */
+  function need(l) { return 80 + 30*l; }               // XP to go from level l to l+1
+  function levelReward(l) {
+    var r = { c: k(Math.min(500, 25 + 15*l)), b: {} };
+    if (l % 5 === 0 && cfg.boosters.life) r.b.life = 1;
+    if (l % 10 === 0) BOOSTER_ORDER.forEach(function (id) { if (cfg.boosters[id]) r.b[id] = (r.b[id] || 0) + 1; });
+    return r;
+  }
+  function unlocksAt(l) { // names of things that open at level l
+    var out = [];
+    UPGRADE_ORDER.concat(cfg.extraUpgrades).forEach(function (id) {
+      var u = cfg.upgrades[id]; if (!u) return;
+      u.locks.forEach(function (lv, i) { if (lv === l) out.push(sub(u.name) + (i ? ' level ' + (i + 1) : '')); });
+    });
+    BOOSTER_ORDER.concat(cfg.extraBoosters).forEach(function (id) { var b = cfg.boosters[id]; if (b && b.lvl === l) out.push(b.name + ' booster'); });
+    (cfg.lockedLooks ? cfg.lockedLooks() : []).forEach(function (it) { if (it.lvl === l) out.push(it.name); });
+    return out;
+  }
+
+  /* ---------- Purchases (app only) ---------- */
+  var allIds = function () { return PACKS.map(function (p) { return p.id; }).concat([STARTER.id, BUNDLE.id]); };
+  function testMode() { return testFlag || (mode === 'app' && !!APP.iapTest); }
+  function sellsHere() { return mode === 'app' || testFlag; }
+  function priceOf(id, usd) { if (prices[id]) return prices[id]; return testMode() ? usd : ''; }
+  function purchasable(id) { return !!prices[id] && canBuy || testMode(); }
+  function startBilling() {
+    if (mode !== 'app') return;
+    Pay = plugin('NativePurchases'); if (!Pay) return;
+    Pay.isBillingSupported().then(function (r) {
+      if (!r || !r.isBillingSupported) return;
+      canBuy = true;
+      return Pay.getProducts({ productIdentifiers: allIds(), productType: 'inapp' }).then(function (res) {
+        (res && res.products || []).forEach(function (p) { if (p && p.identifier) prices[p.identifier] = p.priceString || p.price; });
+        changed();
+      }, function () {});
+    }).then(function () {
+      // A Starter Pack bought before (reinstall, new phone): hand it back once on this install.
+      return Pay.getPurchases({ productType: 'inapp' }).then(function (r) {
+        (r && r.purchases || []).forEach(function (t) {
+          if (t && t.productIdentifier === STARTER.id && !D.offer.bought && (t.purchaseState == null || String(t.purchaseState) === '1')) grantProduct(STARTER.id, t.transactionId || t.orderId || 'restored');
+        });
+      }, function () {});
+    }).catch(function () {});
+  }
+  function grantProduct(id, token) {
+    if (token && D.tokens.indexOf(token) >= 0) return false;
+    if (token) { D.tokens.push(token); D.tokens = D.tokens.slice(-60); }
+    var p = PACKS.filter(function (x) { return x.id === id; })[0];
+    if (p) { addCoins(k(p.amount)); }
+    else if (id === STARTER.id) { addCoins(k(STARTER.coins)); giveItems(STARTER.items); D.offer.bought = true; grantExclusive('starter'); }
+    else if (id === BUNDLE.id) { giveItems(BUNDLE.items); }
+    changed(); return true;
+  }
+  function buy(id) {
+    if (testMode() && !prices[id]) {
+      grantProduct(id, 'test-' + Date.now());
+      toast('Test purchase: nothing was charged.');
+      return Promise.resolve(true);
+    }
+    if (!Pay || !canBuy || !prices[id]) { toast('The store isn\'t ready yet. Try again later.'); return Promise.resolve(false); }
+    var once = id === STARTER.id;
+    return Pay.purchaseProduct({ productIdentifier: id, productType: 'inapp', quantity: 1, isConsumable: !once }).then(function (t) {
+      var st = t && t.purchaseState;
+      if (st != null && String(st) !== '1') { toast('Your purchase is pending. It will arrive when Google Play confirms it.'); return false; }
+      grantProduct(id, (t && (t.transactionId || t.orderId)) || ('t' + Date.now()));
+      return true;
+    }, function (e) {
+      if (once && e && /ALREADY_OWNED/.test(String(e.code || e.message || ''))) { if (!D.offer.bought) grantProduct(id, 'owned'); return true; }
+      return false;
+    });
+  }
+
+  /* ---------- Inventory, boosters, exclusives ---------- */
+  function giveItems(items) {
+    for (var b in items) {
+      if (cfg.boosters[b]) D.inv[b] = (D.inv[b] || 0) + items[b];
+      else addCoins(k(60)*items[b]);       // a booster this game doesn't have becomes coins
+    }
+  }
+  function itemsText(items) {
+    var out = [];
+    for (var b in items) out.push(items[b] + ' ' + (cfg.boosters[b] ? cfg.boosters[b].name + (items[b] > 1 ? 's' : '') : cfg.currency.name));
+    return out.join(', ');
+  }
+  function exclusive(key) { return cfg.exclusives && cfg.exclusives[key]; }
+  function grantExclusive(key) {
+    var x = exclusive(key);
+    if (!x || D.x[key]) return null;
+    try { if (x.owned && x.owned()) { D.x[key] = 1; return null; } x.grant(); D.x[key] = 1; return x.name; } catch (e) { return null; }
+  }
+  function boosterUnlocked(id) { var b = cfg.boosters[id]; return !!b && level() >= (b.lvl || 1); }
+
+  /* ---------- Login streak ---------- */
+  function streakState() {
+    var s = D.st, t = today(), gap = dayDiff(s.last, t);
+    if (gap === 0) return { claimable: false, day: s.day, claimedToday: true };
+    var nextDay = gap === 1 ? (s.day % 14) + 1 : 1;     // missed a day: back to day 1
+    return { claimable: true, day: nextDay, broken: gap > 1 && s.day > 0, claimedToday: false };
+  }
+  function claimDaily() {
+    var ss = streakState(); if (!ss.claimable) return null;
+    var r = DAILY[ss.day - 1], got = [];
+    if (r.c) { addCoins(k(r.c)); got.push('+' + fmt(k(r.c)) + ' ' + cfg.currency.name); }
+    if (r.b) { giveItems(r.b); got.push(itemsText(r.b)); }
+    if (r.x) {
+      var nm = grantExclusive(r.x);
+      if (nm) got.push(nm); else if (!exclusive(r.x) || D.x[r.x]) { var extra = k(r.big === 2 ? 600 : 300); addCoins(extra); got.push('+' + fmt(extra) + ' bonus ' + cfg.currency.name); }
+    }
+    D.st.count = ss.day === 1 ? 1 : D.st.count + 1;
+    D.st.best = Math.max(D.st.best, D.st.count);
+    D.st.day = ss.day; D.st.last = today();
+    changed();
+    return { day: ss.day, got: got, big: r.big };
+  }
+
+  /* ---------- Look ---------- */
+  var ICON = {
+    heart: '<path d="M12 21s-7.5-4.6-9.6-9.1C.9 8.6 3 5 6.6 5c2.1 0 3.6 1.2 4.4 2.5C11.8 6.2 13.3 5 15.4 5 19 5 21.1 8.6 19.6 11.9 17.5 16.4 12 21 12 21z"/>',
+    shield: '<path d="M12 2l8 3v6c0 5.2-3.4 9.4-8 11-4.6-1.6-8-5.8-8-11V5z"/>',
+    coin: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.5" fill="rgba(0,0,0,.18)"/>',
+    coin2: '<circle cx="9" cy="12" r="7"/><circle cx="15" cy="12" r="7" fill-opacity=".75"/>',
+    clock: '<path d="M6 2h12v2l-4.5 8L18 20v2H6v-2l4.5-8L6 4z"/>',
+    star: '<path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/>',
+    bolt: '<path d="M13 2L4 14h6l-1 8 9-12h-6z"/>',
+    magnet: '<path d="M4 3h5v8a3 3 0 006 0V3h5v8a8 8 0 01-16 0z"/><rect x="4" y="3" width="5" height="3" fill="#fff" fill-opacity=".85"/><rect x="15" y="3" width="5" height="3" fill="#fff" fill-opacity=".85"/>',
+    gift: '<rect x="3" y="9" width="18" height="12" rx="2"/><rect x="2" y="6" width="20" height="4" rx="1.5"/><rect x="10.5" y="6" width="3" height="15" fill="rgba(0,0,0,.25)"/>',
+    lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3" fill="none" stroke="currentColor" stroke-width="2.4"/>',
+    bag: '<path d="M5 8h14l-1.5 13h-11z"/><path d="M9 8V6a3 3 0 016 0v2" fill="none" stroke="currentColor" stroke-width="2"/>',
+    cal: '<rect x="3" y="5" width="18" height="16" rx="3"/><rect x="3" y="5" width="18" height="5" rx="2" fill="rgba(0,0,0,.25)"/><rect x="7" y="2" width="2.5" height="5" rx="1"/><rect x="14.5" y="2" width="2.5" height="5" rx="1"/>'
+  };
+  function icon(name, col, size) {
+    return '<svg class="ip-ic" viewBox="0 0 24 24" width="' + (size || 22) + '" height="' + (size || 22) + '" fill="' + (col || 'currentColor') + '" aria-hidden="true">' + (ICON[name] || ICON.star) + '</svg>';
+  }
+  var css = '' +
+    '.ip-ov{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-end;justify-content:center;background:rgba(8,6,20,.62);touch-action:pan-y;pointer-events:auto;' +
+      'font:700 14px/1.25 var(--body,system-ui,-apple-system,"Segoe UI",sans-serif);color:#fff}' +
+    '.ip-ov[hidden]{display:none!important}' +
+    '.ip-sheet{width:100%;max-width:470px;max-height:92vh;overflow-y:auto;-webkit-overflow-scrolling:touch;background:#1b1736;border:2.5px solid rgba(255,255,255,.18);border-bottom:0;' +
+      'border-radius:24px 24px 0 0;padding:16px 14px calc(18px + max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)));box-shadow:0 -10px 40px rgba(0,0,0,.45)}' +
+    '.ip-center{align-items:center}.ip-center .ip-sheet{border-radius:24px;border-bottom:2.5px solid rgba(255,255,255,.18);max-width:380px;margin:0 14px;padding-bottom:18px}' +
+    '.ip-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}' +
+    '.ip-h{margin:0;font:700 26px/1.05 var(--display,var(--body,system-ui));letter-spacing:.01em}' +
+    '.ip-wal{display:flex;align-items:center;gap:6px;font:800 17px var(--body,system-ui);background:rgba(255,255,255,.08);padding:6px 11px;border-radius:999px;font-variant-numeric:tabular-nums}' +
+    '.ip-x{all:unset;cursor:pointer;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;font:800 20px system-ui;flex:none}' +
+    '.ip-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:12px}' +
+    '.ip-tab{all:unset;box-sizing:border-box;cursor:pointer;text-align:center;padding:10px 2px;border-radius:12px;background:rgba(255,255,255,.08);font:800 13px var(--body,system-ui);position:relative;min-height:42px}' +
+    '.ip-tab[aria-pressed=true]{background:#fff;color:#1b1736}' +
+    '.ip-dot{position:absolute;top:5px;right:7px;width:9px;height:9px;border-radius:50%;background:#ff4fa3;box-shadow:0 0 0 2px #1b1736}' +
+    '.ip-list{display:flex;flex-direction:column;gap:8px}' +
+    '.ip-row{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.06);border:2px solid rgba(255,255,255,.1);border-radius:16px;padding:10px}' +
+    '.ip-row.ip-off{opacity:.55}' +
+    '.ip-ib{width:42px;height:42px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.1);flex:none}' +
+    '.ip-txt{flex:1;min-width:0;text-align:left}.ip-name{font:800 15px var(--body,system-ui)}.ip-desc{font:600 12px/1.3 var(--body,system-ui);opacity:.8;margin-top:2px}' +
+    '.ip-pips{display:flex;gap:3px;margin-top:5px}.ip-pip{width:14px;height:6px;border-radius:3px;background:rgba(255,255,255,.18)}.ip-pip.on{background:#34d399}' +
+    '.ip-btn{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:78px;min-height:40px;padding:6px 12px;border-radius:12px;' +
+      'background:#ffd23f;color:#1e1b4b;font:800 14px var(--body,system-ui);box-shadow:0 3px 0 #b88d0a;white-space:nowrap;flex:none;text-align:center}' +
+    '.ip-btn:active{transform:translateY(2px);box-shadow:0 1px 0 #b88d0a}' +
+    '.ip-btn.ip-g{background:#34d399;box-shadow:0 3px 0 #178a5f}.ip-btn.ip-p{background:#ff4fa3;color:#fff;box-shadow:0 3px 0 #a3226a}' +
+    '.ip-btn.ip-q{background:rgba(255,255,255,.14);color:#fff;box-shadow:none}' +
+    '.ip-btn[disabled]{opacity:.5;cursor:default;transform:none}' +
+    '.ip-btn.ip-wide{width:100%;min-height:50px;font-size:17px}' +
+    '.ip-cnt{font:800 12px var(--body,system-ui);opacity:.85}' +
+    '.ip-note{font:600 12px/1.35 var(--body,system-ui);opacity:.75;margin:10px 2px 0;text-align:center}' +
+    '.ip-sec{font:800 12px var(--body,system-ui);text-transform:uppercase;letter-spacing:.08em;opacity:.65;margin:14px 2px 6px;text-align:left}' +
+    '.ip-cal{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}' +
+    '.ip-day{border-radius:12px;background:rgba(255,255,255,.07);border:2px solid transparent;padding:6px 1px;display:flex;flex-direction:column;align-items:center;gap:2px;font:800 10px var(--body,system-ui);min-height:66px;justify-content:space-between}' +
+    '.ip-day.done{background:rgba(52,211,153,.22)}.ip-day.now{border-color:#ffd23f;background:rgba(255,210,63,.16)}.ip-day.big{background:rgba(255,79,163,.2)}.ip-day.big.done{background:rgba(52,211,153,.3)}' +
+    '.ip-day b{font-size:11px}.ip-day span{font-size:10px;opacity:.9;text-align:center;line-height:1.1}' +
+    '.ip-bar{height:10px;border-radius:5px;background:rgba(255,255,255,.15);overflow:hidden}.ip-bar i{display:block;height:100%;background:linear-gradient(90deg,#34d399,#ffd23f);border-radius:5px}' +
+    '.ip-menu{display:flex;flex-direction:column;gap:8px;width:100%;pointer-events:auto}' +
+    '.ip-lv{display:flex;align-items:center;gap:8px;font:800 13px var(--body,system-ui);text-align:left}.ip-lv .ip-bar{flex:1}' +
+    '.ip-boost{display:flex;gap:6px;justify-content:center;flex-wrap:wrap}' +
+    '.ip-bt{all:unset;box-sizing:border-box;cursor:pointer;position:relative;width:52px;height:52px;border-radius:14px;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.18);display:flex;align-items:center;justify-content:center}' +
+    '.ip-bt[aria-pressed=true]{border-color:#34d399;background:rgba(52,211,153,.25)}' +
+    '.ip-bt.ip-lk{opacity:.4}' +
+    '.ip-bt em{position:absolute;right:-5px;bottom:-5px;min-width:20px;height:20px;padding:0 4px;border-radius:10px;background:#fff;color:#1b1736;font:800 11px/20px var(--body,system-ui);font-style:normal;text-align:center}' +
+    '.ip-bt em.z{background:#ffd23f}' +
+    '.ip-chips{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}' +
+    '.ip-chip{all:unset;box-sizing:border-box;cursor:pointer;position:relative;display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;background:rgba(0,0,0,.25);border:2px solid rgba(255,255,255,.35);font:800 14px var(--body,system-ui);min-height:42px}' +
+    '.ip-chip .ip-dot{top:-2px;right:-2px}' +
+    '.ip-res{margin:10px auto 0;max-width:340px;width:100%;background:rgba(0,0,0,.28);border-radius:16px;padding:10px 12px;text-align:left;pointer-events:auto}' +
+    '.ip-res .ip-lv{margin-bottom:4px}' +
+    '.ip-up{margin-top:8px;padding:8px 10px;border-radius:12px;background:rgba(255,210,63,.18);font:800 13px/1.35 var(--body,system-ui)}' +
+    '.ip-offer{margin-top:8px;display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:12px;background:rgba(255,79,163,.2);border:2px solid rgba(255,79,163,.5)}' +
+    '.ip-offer .ip-txt{font:800 13px/1.3 var(--body,system-ui)}' +
+    '.ip-big{font:700 34px/1 var(--display,var(--body,system-ui));text-align:center;margin:4px 0 6px}' +
+    '.ip-stack{display:flex;flex-direction:column;gap:8px;margin-top:12px}' +
+    '.ip-tag{display:inline-block;font:800 10px var(--body,system-ui);padding:2px 6px;border-radius:6px;background:#ff4fa3;color:#fff;margin-left:6px;vertical-align:2px}';
+  function addCss() {
+    if (document.getElementById('ink-plus-css')) return;
+    var s = document.createElement('style'); s.id = 'ink-plus-css'; s.textContent = css;
+    (document.head || document.documentElement).appendChild(s);
+  }
+  function stop(e) { e.stopPropagation(); }
+  function guard(el) { ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click', 'keydown'].forEach(function (t) { el.addEventListener(t, stop); }); return el; }
+  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function button(cls, html, fn) { var b = el('button', 'ip-btn ' + (cls || ''), html); b.type = 'button'; b.addEventListener('click', function (e) { e.stopPropagation(); fn(e); }); return b; }
+  function coinIcon(size) { return icon('coin', cfg.currency.color || '#ffcf3a', size || 16); }
+  function toast(s) {
+    if (api.toast) { api.toast(s); return; }
+    if (window.InkMoney && InkMoney.toast) { InkMoney.toast(s); return; }
+    var t = document.getElementById('ink-toast');
+    if (!t) { t = document.createElement('div'); t.id = 'ink-toast'; t.style.cssText = 'position:fixed;left:50%;bottom:calc(24px + max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px)));transform:translateX(-50%);z-index:99;background:rgba(20,16,40,.92);color:#fff;font:700 14px system-ui,sans-serif;padding:10px 16px;border-radius:12px;max-width:86vw;text-align:center;pointer-events:none'; document.body.appendChild(t); }
+    t.textContent = s; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(function () { t.hidden = true; }, 2200);
+  }
+  // Reward videos (InkMoney). Every free reward has a daily cap so videos stay optional.
+  var CAPS = { coins: 3, booster: 2, daily: 1 };
+  function vidOk() { var M = window.InkMoney; return !!(M && M.canReward && M.canReward()); }
+  function vidLeft(kind) { var v = D.vid || (D.vid = {}); if (v.d !== today()) { D.vid = v = { d: today() }; } return CAPS[kind] - (v[kind] || 0); }
+  function vidUse(kind) { vidLeft(kind); D.vid[kind] = (D.vid[kind] || 0) + 1; save(); }
+  function vidWord() { var M = window.InkMoney; return M && M.state && M.state().adFree ? 'Free' : 'Watch'; }
+  function watch(kind, why) {
+    var M = window.InkMoney;
+    if (!vidOk() || vidLeft(kind) <= 0) return Promise.resolve(false);
+    return M.reward(why || kind).then(function (ok) { if (ok) vidUse(kind); else toast('No video right now. Try again in a moment.'); return ok; });
+  }
+  function beep(f, t) { try { if (cfg.beep) cfg.beep(f, t); } catch (e) {} }
+
+  // One overlay, reused by the store, the daily calendar, the death offer and the starter pack.
+  var ov = null, ovClose = null;
+  function overlay(center, onClose) {
+    addCss();
+    if (!ov) {
+      ov = guard(el('div', 'ip-ov')); ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+      ov.addEventListener('click', function (e) { if (e.target === ov && ovClose) { var f = ovClose; closeOv(); f(); } });
+      document.body.appendChild(ov);
+    }
+    ov.className = 'ip-ov' + (center ? ' ip-center' : ''); ov.hidden = false; ov.innerHTML = '';
+    ovClose = onClose || function () {};
+    var sh = el('div', 'ip-sheet'); ov.appendChild(sh);
+    if (api.onOpen) try { api.onOpen(); } catch (e) {}
+    return sh;
+  }
+  function closeOv() { if (ov) { ov.hidden = true; ov.innerHTML = ''; } ovClose = null; if (api.onClose) try { api.onClose(); } catch (e) {} }
+  // Close from outside (e.g. the Android back button): runs the sheet's own close action, so a death offer counts as No thanks.
+  function closeAll() { var f = ovClose; closeOv(); if (f) try { f(); } catch (e) {} }
+  function isOpen() { return !!ov && !ov.hidden; }
+  function head(sheet, title, closeFn) {
+    var h = el('div', 'ip-head');
+    h.appendChild(el('h2', 'ip-h', esc(title)));
+    var w = el('div', 'ip-wal', coinIcon(18) + '<span>' + fmt(coins()) + '</span>');
+    var right = el('div', '', ''); right.style.cssText = 'display:flex;gap:8px;align-items:center';
+    right.appendChild(w);
+    var x = el('button', 'ip-x', '&times;'); x.type = 'button'; x.setAttribute('aria-label', 'Close');
+    x.addEventListener('click', function (e) { e.stopPropagation(); var f = ovClose; closeOv(); if (f) f(); });
+    right.appendChild(x); h.appendChild(right); sheet.appendChild(h);
+  }
+
+  /* ---------- Store ---------- */
+  var tab = 'boost';
+  function storeBadge() {
+    if (!cfg) return false;
+    if (streakState().claimable) return true;
+    if (D.newUnlock) return true;
+    var c = coins(), aff = affordableUps();
+    return aff.some(function (id) { return D.seen.indexOf(id) < 0; }) && c > 0;
+  }
+  function affordableUps() {
+    var c = coins();
+    return allUps().filter(function (id) { var u = cfg.upgrades[id], t = tier(id); return t < u.costs.length && level() >= u.locks[t] && c >= k(u.costs[t]); });
+  }
+  function allUps() { return UPGRADE_ORDER.concat(cfg.extraUpgrades).filter(function (id) { return !!cfg.upgrades[id]; }); }
+  function allBoosts() { return BOOSTER_ORDER.concat(cfg.extraBoosters).filter(function (id) { return !!cfg.boosters[id]; }); }
+  function openStore(which) {
+    if (which) tab = which;
+    if (!sellsHere() && mode !== 'web' && tab === 'coins') tab = 'boost';
+    D.newUnlock = false; D.seen = affordableUps(); save();
+    var sheet = overlay(false, function () { changed(); });
+    head(sheet, 'Store', null);
+    var tabs = el('div', 'ip-tabs'), names = [['boost', 'Boosters'], ['up', 'Upgrades'], ['daily', 'Daily'], ['coins', cfg.currency.name]];
+    if (mode === 'crazygames' || mode === 'poki') names.pop();
+    tabs.style.gridTemplateColumns = 'repeat(' + names.length + ',1fr)';
+    names.forEach(function (n) {
+      var b = el('button', 'ip-tab', esc(n[1])); b.type = 'button'; b.setAttribute('aria-pressed', String(tab === n[0]));
+      if (n[0] === 'daily' && streakState().claimable) b.appendChild(el('span', 'ip-dot'));
+      b.addEventListener('click', function (e) { e.stopPropagation(); tab = n[0]; openStore(); });
+      tabs.appendChild(b);
+    });
+    sheet.appendChild(tabs);
+    var body = el('div', 'ip-list'); sheet.appendChild(body);
+    if (tab === 'boost') storeBoosters(body);
+    else if (tab === 'up') storeUpgrades(body);
+    else if (tab === 'daily') dailyBody(body, function () { openStore(); });
+    else storeCoins(body);
+    beep(620, 0.06);
+  }
+  function rowBase(ic, col, name, desc) {
+    var r = el('div', 'ip-row');
+    r.appendChild(el('div', 'ip-ib', icon(ic, col, 26)));
+    var t = el('div', 'ip-txt', '<div class="ip-name">' + name + '</div><div class="ip-desc">' + desc + '</div>');
+    r.appendChild(t);
+    return { r: r, t: t };
+  }
+  function storeBoosters(body) {
+    body.appendChild(el('div', 'ip-note', 'Pick boosters on the menu before you play. Each one lasts one run.' + (vidOk() ? ' Free boosters from videos: ' + Math.max(0, vidLeft('booster')) + ' left today.' : ''))).style.margin = '0 2px 4px';
+    allBoosts().forEach(function (id) {
+      var b = cfg.boosters[id], have = D.inv[id] || 0, open = boosterUnlocked(id);
+      var x = rowBase(b.icon, b.col, esc(b.name) + ' <span class="ip-cnt">&times;' + have + '</span>', esc(sub(b.desc)));
+      if (!open) {
+        x.r.classList.add('ip-off');
+        x.r.appendChild(el('div', 'ip-btn ip-q', icon('lock', '#fff', 14) + 'Lv ' + b.lvl));
+      } else {
+        if (vidOk() && vidLeft('booster') > 0) x.r.appendChild(button('ip-g', vidWord(), function () {
+          watch('booster', 'booster').then(function (ok) { if (ok) { D.inv[id] = (D.inv[id] || 0) + 1; changed(); toast('Free ' + b.name + '!'); } openStore(); });
+        }));
+        x.r.appendChild(button('', coinIcon(14) + fmt(k(b.price)), function () {
+          if (!spend(k(b.price))) { poor(k(b.price)); return; }
+          D.inv[id] = (D.inv[id] || 0) + 1; changed(); beep(760, 0.08); toast('+1 ' + b.name); openStore();
+        }));
+      }
+      body.appendChild(x.r);
+    });
+    if (sellsHere() && purchasable(BUNDLE.id)) {
+      body.appendChild(el('div', 'ip-sec', 'Bundle'));
+      var x = rowBase('gift', '#ff4fa3', 'Booster Bundle' + (testMode() && !prices[BUNDLE.id] ? '<span class="ip-tag">TEST</span>' : ''), esc(itemsText(BUNDLE.items)));
+      x.r.appendChild(button('ip-p', esc(priceOf(BUNDLE.id, BUNDLE.usd)), function () { buy(BUNDLE.id).then(function (ok) { if (ok) { toast('Booster Bundle added. Thank you!'); openStore(); } }); }));
+      body.appendChild(x.r);
+    }
+  }
+  function storeUpgrades(body) {
+    body.appendChild(el('div', 'ip-note', 'Upgrades are yours for good. New levels open as you level up.')).style.margin = '0 2px 4px';
+    allUps().forEach(function (id) {
+      var u = cfg.upgrades[id], t = tier(id), max = u.costs.length, pips = '';
+      for (var i = 0; i < max; i++) pips += '<i class="ip-pip' + (i < t ? ' on' : '') + '"></i>';
+      var x = rowBase(u.icon || 'bolt', u.col || '#ffd23f', esc(sub(u.name)), esc(sub(u.desc)));
+      x.t.appendChild(el('div', 'ip-pips', pips));
+      if (t >= max) x.r.appendChild(el('div', 'ip-btn ip-g', 'Max'));
+      else if (level() < u.locks[t]) { x.r.classList.add('ip-off'); x.r.appendChild(el('div', 'ip-btn ip-q', icon('lock', '#fff', 14) + 'Lv ' + u.locks[t])); }
+      else x.r.appendChild(button('', coinIcon(14) + fmt(k(u.costs[t])), function () {
+        var c = k(u.costs[t]);
+        if (!spend(c)) { poor(c); return; }
+        D.up[id] = t + 1; changed(); beep(880, 0.1); toast(sub(u.name) + ' is now level ' + (t + 1) + '!'); openStore();
+      }));
+      body.appendChild(x.r);
+    });
+  }
+  function storeCoins(body) {
+    if (sellsHere()) {
+      if (!D.offer.bought && purchasable(STARTER.id)) {
+        body.appendChild(el('div', 'ip-sec', 'For new players (one time)'));
+        body.appendChild(starterRow());
+      }
+      body.appendChild(el('div', 'ip-sec', cfg.currency.name + ' packs'));
+      var any = false;
+      PACKS.forEach(function (p) {
+        if (!purchasable(p.id)) return; any = true;
+        var amt = k(p.amount), bonus = p.bonusVs ? amt - k(p.bonusVs) : 0;
+        var x = rowBase('coin', cfg.currency.color || '#ffcf3a', fmt(amt) + ' ' + esc(cfg.currency.name) + (testMode() && !prices[p.id] ? '<span class="ip-tag">TEST</span>' : ''),
+          esc(p.name) + (bonus > 0 ? ' &middot; includes ' + fmt(bonus) + ' bonus' : ''));
+        x.r.appendChild(button('ip-p', esc(priceOf(p.id, p.usd)), function () { buy(p.id).then(function (ok) { if (ok) { toast('+' + fmt(amt) + ' ' + cfg.currency.name + '. Thank you!'); openStore(); } }); }));
+        body.appendChild(x.r);
+      });
+      if (!any) body.appendChild(el('div', 'ip-note', cfg.currency.name + ' packs aren\'t on sale yet. Check back soon.'));
+    } else if (mode === 'web') {
+      body.appendChild(el('div', 'ip-note', cfg.currency.name + ' packs, the Starter Pack and the Booster Bundle are sold in the InkSpark Studio Android app. Here on the web you earn everything by playing.')).style.margin = '0 4px 6px';
+    }
+    // Free currency for everyone: up to 3 videos a day.
+    if (vidOk()) {
+      body.appendChild(el('div', 'ip-sec', 'Free'));
+      var amt = k(60), left = Math.max(0, vidLeft('coins'));
+      var x = rowBase('gift', '#34d399', 'Video reward: +' + amt + ' ' + esc(cfg.currency.name), left > 0 ? left + ' left today' : 'Come back tomorrow for more');
+      var vb = button('ip-g', vidWord(), function () {
+        vb.disabled = true;
+        watch('coins', 'free').then(function (ok) { if (ok) { addCoins(amt); changed(); toast('+' + amt + ' ' + cfg.currency.name); } openStore(); });
+      });
+      if (left <= 0) vb.disabled = true;
+      x.r.appendChild(vb); body.appendChild(x.r);
+    }
+    if (sellsHere() && testMode()) body.appendChild(el('div', 'ip-note', 'Test mode: purchases marked TEST are simulated and charge nothing.'));
+  }
+  function starterRow() {
+    var x = rowBase('gift', '#ff4fa3', 'Starter Pack' + (testMode() && !prices[STARTER.id] ? '<span class="ip-tag">TEST</span>' : ''),
+      fmt(k(STARTER.coins)) + ' ' + esc(cfg.currency.name) + ', ' + esc(itemsText(STARTER.items)) + (exclusive('starter') ? ', ' + esc(exclusive('starter').name) : ''));
+    x.r.appendChild(button('ip-p', esc(priceOf(STARTER.id, STARTER.usd)), function () {
+      buy(STARTER.id).then(function (ok) { if (ok) { toast('Starter Pack added. Thank you!'); if (isOpen()) openStore('coins'); } });
+    }));
+    return x.r;
+  }
+  function poor(need) {
+    var short = need - coins();
+    toast('You need ' + fmt(short) + ' more ' + cur1(short) + '.');
+    beep(200, 0.12);
+  }
+
+  /* ---------- Daily ---------- */
+  function rewardLabel(r) {
+    var parts = [];
+    if (r.c) parts.push(fmt(k(r.c)));
+    if (r.b) for (var b in r.b) parts.push(r.b[b] + ' ' + (cfg.boosters[b] ? cfg.boosters[b].name.split(' ').pop() : ''));
+    if (r.x && exclusive(r.x)) parts.push(exclusive(r.x).name);
+    return parts.slice(0, r.big ? 3 : 2).join(' + ');
+  }
+  function dailyBody(body, after) {
+    var ss = streakState(), doneUpTo = ss.claimable ? ss.day - 1 : ss.day;
+    var head2 = ss.claimable ? (ss.broken ? 'Your streak started over. Day 1 is ready.' : 'Day ' + ss.day + ' reward is ready!') : 'Come back tomorrow for day ' + ((ss.day % 14) + 1) + '.';
+    body.appendChild(el('div', 'ip-note', esc(head2) + '<br>Log in every day. Day 7 opens a chest and day 14 is the grand prize. Miss a day and the streak starts again from day 1.')).style.margin = '0 2px 8px';
+    var cal = el('div', 'ip-cal');
+    DAILY.forEach(function (r, i) {
+      var d = i + 1, cls = 'ip-day' + (r.big ? ' big' : '') + (d <= doneUpTo ? ' done' : '') + (ss.claimable && d === ss.day ? ' now' : '');
+      var ic = r.big ? icon('gift', '#ff4fa3', 20) : r.c ? icon('coin', cfg.currency.color || '#ffcf3a', 18) : icon((cfg.boosters[Object.keys(r.b)[0]] || {}).icon || 'star', (cfg.boosters[Object.keys(r.b)[0]] || {}).col || '#fff', 18);
+      cal.appendChild(el('div', cls, '<b>Day ' + d + '</b>' + (d <= doneUpTo ? icon('star', '#34d399', 18) : ic) + '<span>' + esc(rewardLabel(r)) + '</span>'));
+    });
+    body.appendChild(cal);
+    var b = button(ss.claimable ? 'ip-wide' : 'ip-wide ip-q', ss.claimable ? 'Claim day ' + ss.day : 'Claimed today', function () {
+      var got = claimDaily(); if (!got) return;
+      beep(990, 0.15); toast('Day ' + got.day + ': ' + got.got.join(', '));
+      dailyAgain(body.parentNode || body, after);
+    });
+    if (!ss.claimable) b.disabled = true;
+    b.style.marginTop = '12px'; body.appendChild(b);
+    if (!ss.claimable && D.st.dbl !== today() && vidOk() && vidLeft('daily') > 0) body.appendChild(doubleBtn(after));
+    body.appendChild(el('div', 'ip-note', 'Current streak: ' + D.st.count + ' day' + (D.st.count === 1 ? '' : 's') + ' &middot; best ' + D.st.best));
+  }
+  // After claiming: watch a video to get today's coins and boosters again (once a day; exclusives aren't doubled).
+  function doubleBtn(after) {
+    var r = DAILY[D.st.day - 1] || {};
+    var b = button('ip-wide ip-g', (vidWord() === 'Free' ? 'Double it' : 'Watch a video to double it'), function () {
+      b.disabled = true;
+      watch('daily', 'daily').then(function (ok) {
+        if (ok) { if (r.c) addCoins(k(r.c)); if (r.b) giveItems(r.b); D.st.dbl = today(); changed(); toast('Day ' + D.st.day + ' reward doubled!'); }
+        after();
+      });
+    });
+    b.style.marginTop = '8px';
+    return b;
+  }
+  function dailyAgain(sheetBody, after) {
+    if (D.st.dbl !== today() && vidOk() && vidLeft('daily') > 0) {
+      var holder = sheetBody.querySelector('.ip-btn.ip-wide.ip-q') || null;
+      var btn = doubleBtn(after);
+      if (holder && holder.parentNode) holder.parentNode.insertBefore(btn, holder.nextSibling); else sheetBody.appendChild(btn);
+      var claim = sheetBody.querySelector('.ip-btn.ip-wide:not(.ip-g)'); if (claim) { claim.disabled = true; claim.textContent = 'Claimed!'; }
+      return;
+    }
+    after();
+  }
+  function openDaily() {
+    var sheet = overlay(true, function () { changed(); });
+    head(sheet, 'Daily reward');
+    dailyBody(sheet, function () { closeOv(); changed(); });
+    D.st.shown = today(); save();
+  }
+
+  /* ---------- Menu widgets ---------- */
+  function menu(parent) {
+    if (!parent) return null;
+    addCss();
+    var box = guard(el('div', 'ip-menu'));
+    function render() {
+      box.innerHTML = '';
+      var info = xpInfo();
+      box.appendChild(el('div', 'ip-lv', '<span>Lv ' + info.level + '</span><div class="ip-bar"><i style="width:' + Math.round(info.frac*100) + '%"></i></div><span class="ip-cnt">' + fmt(info.xp) + '/' + fmt(info.need) + ' XP</span>'));
+      var bs = allBoosts();
+      if (bs.length) {
+        var row = el('div', 'ip-boost'); row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Boosters for your next run');
+        bs.forEach(function (id) {
+          var b = cfg.boosters[id], have = D.inv[id] || 0, open = boosterUnlocked(id), on = D.sel.indexOf(id) >= 0 && have > 0;
+          var t = el('button', 'ip-bt' + (open ? '' : ' ip-lk'), open ? icon(b.icon, b.col, 26) : icon('lock', '#fff', 20));
+          t.type = 'button'; t.setAttribute('aria-pressed', String(on));
+          t.setAttribute('aria-label', open ? b.name + ', you have ' + have + (on ? ', on for next run' : '') : b.name + ', opens at level ' + b.lvl);
+          if (open) t.appendChild(el('em', have ? '' : 'z', have ? String(have) : '+'));
+          t.addEventListener('click', function (e) {
+            e.stopPropagation();
+            if (!open) { toast(b.name + ' opens at level ' + b.lvl + '.'); return; }
+            if (!have) { tab = 'boost'; openStore(); return; }
+            var i = D.sel.indexOf(id); if (i >= 0) D.sel.splice(i, 1); else D.sel.push(id);
+            beep(on ? 440 : 700, 0.06); toast(on ? b.name + ' off' : b.name + ' on for your next run'); changed();
+          });
+          row.appendChild(t);
+        });
+        box.appendChild(row);
+      }
+      var chips = el('div', 'ip-chips');
+      var st = el('button', 'ip-chip', icon('bag', '#ffd23f', 18) + 'Store'); st.type = 'button';
+      if (storeBadge()) st.appendChild(el('span', 'ip-dot'));
+      st.addEventListener('click', function (e) { e.stopPropagation(); openStore(D.newUnlock ? 'up' : null); });
+      chips.appendChild(st);
+      var ss = streakState();
+      var dy = el('button', 'ip-chip', icon('cal', '#ff4fa3', 18) + (ss.claimable ? 'Daily reward' : 'Day ' + ss.day + ' of 14')); dy.type = 'button';
+      if (ss.claimable) dy.appendChild(el('span', 'ip-dot'));
+      dy.addEventListener('click', function (e) { e.stopPropagation(); openDaily(); });
+      chips.appendChild(dy);
+      box.appendChild(chips);
+    }
+    render();
+    var lf = function () { if (box.isConnected === false) { listeners.splice(listeners.indexOf(lf), 1); return; } render(); };
+    listeners.push(lf);
+    parent.innerHTML = ''; parent.appendChild(box);
+    // Show the daily calendar by itself once a day, the first time the menu appears.
+    if (streakState().claimable && D.st.shown !== today()) setTimeout(function () { if (!isOpen() && (!api.canPopup || api.canPopup())) openDaily(); }, 700);
+    return box;
+  }
+
+  /* ---------- Runs ---------- */
+  function tier(id) { return Math.min((D && D.up[id]) || 0, cfg && cfg.upgrades[id] ? cfg.upgrades[id].costs.length : 0); }
+  function level() { return D ? D.lvl : 1; }
+  function xpInfo() { return { level: D.lvl, xp: D.xp, need: need(D.lvl), frac: Math.min(1, D.xp/need(D.lvl)) }; }
+  function runStart() {
+    var act = {};
+    D.sel.slice().forEach(function (id) {
+      if ((D.inv[id] || 0) > 0 && boosterUnlocked(id)) { D.inv[id]--; act[id] = true; }
+    });
+    D.sel = [];   // boosters are picked fresh for each run, so none get used up without the player choosing
+    D.runs++;
+    cur = { act: act, lives: act.life ? 1 : 0, revives: 0, paid: 0, video: false, ended: false };
+    changed();
+    var names = Object.keys(act).map(function (id) { return cfg.boosters[id].name; });
+    if (names.length) toast(names.join(' + ') + ' on!');
+    return {
+      boosters: act,
+      shield: !!act.shield, rush: !!act.rush, slowmo: !!act.slowmo, life: !!act.life, xp: !!act.xp,
+      magnetStart: tier('startMagnet') ? 2 + 2*tier('startMagnet') : 0,
+      powerMult: 1 + 0.12*tier('powerTime'),
+      coinMult: coinMult(act)
+    };
+  }
+  function coinMult(act) { act = act || (cur && cur.act) || {}; return (1 + 0.1*tier('coinValue'))*(act.rush ? 2 : 1); }
+  function bonusCoins(base) { return Math.max(0, Math.round(base*coinMult()) - base); }
+
+  // When the player loses. opts: { revive(): void, time, score, best }. Resolves true if the run should continue.
+  function deathOffer(opts) {
+    opts = opts || {};
+    if (!cur || cur.ended || typeof opts.revive !== 'function') return Promise.resolve(false);
+    if (cur.lives > 0) { cur.lives--; cur.revives++; toast('Extra Life used!'); beep(880, 0.15); return Promise.resolve(true); }
+    if (cur.revives >= 2) return Promise.resolve(false);
+    var worth = (opts.time || 0) >= 12 || (opts.best > 0 && (opts.score || 0) >= 0.4*opts.best);
+    if (!worth) return Promise.resolve(false);
+    var price = k(cur.paid ? 300 : 150), haveLife = (D.inv.life || 0) > 0 && boosterUnlocked('life'), M = window.InkMoney;
+    var canVid = !cur.video && M && M.canReward && M.canReward();
+    if (!haveLife && !canVid && coins() < price) return Promise.resolve(false);   // nothing to offer: don't nag
+    return new Promise(function (res) {
+      var done = false;
+      function fin(v) { if (done) return; done = true; closeOv(); if (v) { cur.revives++; beep(880, 0.15); } res(v); }
+      var sheet = overlay(true, function () { fin(false); });
+      sheet.appendChild(el('div', 'ip-big', 'Keep going?'));
+      sheet.appendChild(el('div', 'ip-note', 'Pick up right where you left off.')).style.marginTop = '0';
+      var stack = el('div', 'ip-stack'); sheet.appendChild(stack);
+      if (haveLife) stack.appendChild(button('ip-wide ip-g', icon('heart', '#1e1b4b', 18) + 'Use an Extra Life (' + D.inv.life + ')', function () { D.inv.life--; changed(); fin(true); }));
+      if (coins() >= price) stack.appendChild(button('ip-wide', coinIcon(18) + 'Continue for ' + fmt(price), function () { if (spend(price)) { cur.paid++; changed(); fin(true); } }));
+      if (canVid) stack.appendChild(button('ip-wide ip-q', '<span style="display:inline-block;border-left:10px solid #fff;border-top:6px solid transparent;border-bottom:6px solid transparent"></span>Watch a video to continue', function () {
+        var me = this; cur.video = true;
+        M.reward('continue').then(function (ok) { if (ok) fin(true); else { toast('No video right now.'); } });
+      }));
+      stack.appendChild(button('ip-wide ip-q', 'No thanks', function () { fin(false); }));
+    });
+  }
+  // At the end of a run. opts: { time (s), coins (base run coins), score }. Gives XP and level gifts; returns what happened.
+  function runEnd(opts) {
+    opts = opts || {};
+    var act = (cur && cur.act) || {};
+    var base = Math.round(Math.max(0, opts.time || 0)*2 + Math.max(0, opts.coins || 0));
+    var xp = Math.max(1, Math.round(base*(1 + 0.1*tier('xpBoost'))*(act.xp ? 2 : 1)));
+    D.xp += xp; D.total += xp;
+    var ups = [];
+    while (D.xp >= need(D.lvl)) {
+      D.xp -= need(D.lvl); D.lvl++;
+      var r = levelReward(D.lvl); addCoins(r.c); giveItems(r.b);
+      var u = unlocksAt(D.lvl); if (u.length) D.newUnlock = true;
+      ups.push({ level: D.lvl, coins: r.c, items: itemsText(r.b), unlocks: u });
+    }
+    if (cur) cur.ended = true;
+    changed();
+    return { xp: xp, levelUps: ups, level: D.lvl };
+  }
+  // A card for the game-over screen: XP gained, level bar, level-up gifts, and sometimes the Starter Pack.
+  function resultCard(parent, endInfo) {
+    if (!parent) return null;
+    addCss();
+    parent.innerHTML = '';
+    var box = guard(el('div', 'ip-res'));
+    var info = xpInfo();
+    box.appendChild(el('div', 'ip-lv', '<span>Lv ' + info.level + '</span><div class="ip-bar"><i style="width:' + Math.round(info.frac*100) + '%"></i></div><span class="ip-cnt">+' + fmt(endInfo ? endInfo.xp : 0) + ' XP</span>'));
+    (endInfo && endInfo.levelUps || []).slice(-2).forEach(function (u) {
+      var t = 'Level ' + u.level + '! +' + fmt(u.coins) + ' ' + esc(cfg.currency.name) + (u.items ? ', ' + esc(u.items) : '');
+      if (u.unlocks.length) t += '<br>New: ' + esc(u.unlocks.join(', '));
+      box.appendChild(el('div', 'ip-up', t));
+    });
+    // Starter Pack: after the 3rd run, at most once every 2 days, 4 times in total, only where it can be bought.
+    var now = Date.now(), sh = D.offer.shown;
+    if (!D.offer.bought && sellsHere() && purchasable(STARTER.id) && D.runs >= 3 && sh.length < 4 && (!sh.length || now - sh[sh.length - 1] > 2*86400000) && !(endInfo && endInfo.levelUps && endInfo.levelUps.length)) {
+      sh.push(now); save();
+      var o = el('div', 'ip-offer');
+      o.appendChild(el('div', '', icon('gift', '#ff4fa3', 28)));
+      o.appendChild(el('div', 'ip-txt', 'Starter Pack: ' + fmt(k(STARTER.coins)) + ' ' + esc(cfg.currency.name) + ' + boosters' + (exclusive('starter') ? ' + ' + esc(exclusive('starter').name) : '')));
+      o.appendChild(button('ip-p', esc(priceOf(STARTER.id, STARTER.usd)), function () { buy(STARTER.id).then(function (ok) { if (ok) { o.remove(); toast('Starter Pack added. Thank you!'); } }); }));
+      box.appendChild(o);
+    }
+    parent.appendChild(box);
+    return box;
+  }
+
+  /* ---------- Setup ---------- */
+  function init(o) {
+    o = o || {};
+    cfg = {
+      game: o.game || 'game', econ: o.econ || 1,
+      currency: Object.assign({ name: 'Coins', one: 'Coin', color: '#ffcf3a' }, o.currency || {}),
+      wallet: o.wallet || { get: function () { return 0; }, add: function () {} },
+      upgrades: {}, boosters: {}, extraUpgrades: [], extraBoosters: [],
+      exclusives: o.exclusives || null, lockedLooks: o.lockedLooks || null, beep: o.beep || null
+    };
+    if (!cfg.currency.one) cfg.currency.one = cfg.currency.name.replace(/s$/, '');
+    var feat = Object.assign({ magnet: true, power: true, slowmo: true, shield: true, revive: true }, o.features || {});
+    UPGRADE_ORDER.forEach(function (id) { cfg.upgrades[id] = Object.assign({}, UPGRADES[id]); });
+    if (!feat.magnet) delete cfg.upgrades.startMagnet;
+    if (!feat.power) delete cfg.upgrades.powerTime;
+    BOOSTER_ORDER.forEach(function (id) { cfg.boosters[id] = Object.assign({}, BOOSTERS[id]); });
+    if (!feat.slowmo) delete cfg.boosters.slowmo;
+    if (!feat.shield) delete cfg.boosters.shield;
+    if (!feat.revive) delete cfg.boosters.life;
+    // Game-specific changes: rename/re-describe a default, switch one off (null), or add new ones.
+    var ou = o.upgrades || {}, ob = o.boosters || {};
+    Object.keys(ou).forEach(function (id) {
+      if (ou[id] === null) { delete cfg.upgrades[id]; return; }
+      if (!cfg.upgrades[id]) cfg.extraUpgrades.push(id);
+      cfg.upgrades[id] = Object.assign({ costs: [250, 500, 900, 1400, 2200], locks: [4, 6, 10, 15, 22], icon: 'bolt' }, cfg.upgrades[id] || {}, ou[id]);
+    });
+    Object.keys(ob).forEach(function (id) {
+      if (ob[id] === null) { delete cfg.boosters[id]; return; }
+      if (!cfg.boosters[id]) cfg.extraBoosters.push(id);
+      cfg.boosters[id] = Object.assign({ price: 100, lvl: 6, icon: 'bolt', col: '#ffd23f' }, cfg.boosters[id] || {}, ob[id]);
+    });
+    KEY = 'inkplus.' + cfg.game;
+    load();
+    startBilling();
+    return api;
+  }
+
+  var api = {
+    version: 1,
+    mode: mode,
+    init: init,
+    level: level,
+    xpInfo: xpInfo,
+    tier: tier,
+    has: function (id) { return !!(cur && cur.act[id]); },
+    runStart: runStart,
+    coinMult: function () { return coinMult(); },
+    bonusCoins: bonusCoins,
+    deathOffer: deathOffer,
+    runEnd: runEnd,
+    resultCard: resultCard,
+    menu: menu,
+    openStore: openStore,
+    openDaily: openDaily,
+    isOpen: isOpen,
+    close: closeAll,
+    storeBadge: storeBadge,
+    unlocked: function (lvl) { return level() >= (lvl || 0); },
+    exclusiveLabel: function (key) { return key === 'streak7' ? 'Day 7 login reward' : key === 'streak14' ? 'Day 14 login reward' : key === 'starter' ? 'Starter Pack' : 'Special'; },
+    onChange: function (f) { listeners.push(f); },
+    // for tests and the product list
+    catalog: function () { return { packs: PACKS, starter: STARTER, bundle: BUNDLE, boosters: cfg && cfg.boosters, upgrades: cfg && cfg.upgrades, daily: DAILY }; },
+    _data: function () { return D; },
+    _claimDaily: claimDaily,
+    _streak: streakState,
+    _grant: grantProduct,
+    toast: null,
+    onOpen: null,
+    onClose: null,
+    canPopup: null
+  };
+  window.InkPlus = api;
+})();
+
+</script>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
@@ -597,18 +1388,22 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
       { id: 'ember', name: 'Ember', c: '#ffb38a', g: '#ff6b4a', price: 0 }, { id: 'ice', name: 'Ice', c: '#bfefff', g: '#4fc3ff', price: 0 },
       { id: 'lime', name: 'Lime', c: '#e2ffa8', g: '#7bdc3a', price: 0 }, { id: 'rose', name: 'Rose', c: '#ffc2e6', g: '#ff5fb7', price: 10 },
       { id: 'violet', name: 'Violet', c: '#dccbff', g: '#9a6bff', price: 15 }, { id: 'solar', name: 'Solar', c: '#fff3b0', g: '#ffc21a', price: 25 },
-      { id: 'void', name: 'Void', c: '#3a3150', g: '#c9b8ff', price: 40 },
+      { id: 'void', name: 'Void', c: '#3a3150', g: '#c9b8ff', price: 40, lvl: 3 },
+      { id: 'nova', name: 'Nova', c: '#fff0f8', g: '#ff4fa3', price: 0, excl: 'starter' },
     ],
     shape: [
       { id: 'orb', name: 'Orb', price: 0 }, { id: 'star', name: 'Star', price: 15 }, { id: 'ufo', name: 'Saucer', price: 30 },
-      { id: 'cube', name: 'Cube', price: 20 }, { id: 'ghost', name: 'Ghost', price: 45 }, { id: 'rocket', name: 'Rocket', price: 80 },
+      { id: 'cube', name: 'Cube', price: 20 }, { id: 'ghost', name: 'Ghost', price: 45, lvl: 3 }, { id: 'rocket', name: 'Rocket', price: 80, lvl: 5 },
+      { id: 'gem', name: 'Royal Gem', price: 0, excl: 'streak14' },
     ],
     trail: [
       { id: 'ember', name: 'Ember', price: 0 }, { id: 'sparkle', name: 'Sparkle', price: 20 }, { id: 'plasma', name: 'Plasma', price: 40 },
-      { id: 'rainbow', name: 'Rainbow', price: 90 },
+      { id: 'rainbow', name: 'Rainbow', price: 90, lvl: 6 }, { id: 'gold', name: 'Gold Stream', price: 0, excl: 'streak7' },
     ],
   };
-  const isOwned = (cat, it) => it.price === 0 || owned[cat + ':' + it.id];
+  const isOwned = (cat, it) => (it.price === 0 && !it.excl) || owned[cat + ':' + it.id];
+  // InkPlus economy (levels, upgrades, boosters, login streak, star packs). Stars stay in this game's own save.
+  const IP = window.InkPlus || null;
   const colorOf = id => CATALOG.color.find(c => c.id === id) || CATALOG.color[0];
 
   // ---------- difficulty ----------
@@ -690,6 +1485,12 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
       c.beginPath(); c.arc(0, -r * .1, r, Math.PI, 0); c.lineTo(r, r * .8);
       for (let i = 0; i < 4; i++) { const xx = r - (i + .5) * r / 2; c.quadraticCurveTo(xx + r * .12, r * (i % 2 ? .5 : 1.05), xx - r * .25, r * .8); }
       c.lineTo(-r, r * .8); c.closePath(); c.fill();
+    } else if (o.shape === 'gem') {
+      c.rotate(Math.sin(t * 2) * .25);
+      c.beginPath(); c.moveTo(0, -r * 1.2); c.lineTo(r * 1.05, -r * .25); c.lineTo(0, r * 1.25); c.lineTo(-r * 1.05, -r * .25); c.closePath(); c.fill();
+      c.shadowBlur = 0; c.fillStyle = 'rgba(255,255,255,.55)'; c.beginPath(); c.moveTo(0, -r * 1.2); c.lineTo(r * .45, -r * .25); c.lineTo(-r * .45, -r * .25); c.closePath(); c.fill();
+      c.fillStyle = '#ffd23f'; c.beginPath(); c.moveTo(-r * .55, -r * 1.25); c.lineTo(-r * .3, -r * 1.6); c.lineTo(0, -r * 1.3); c.lineTo(r * .3, -r * 1.6); c.lineTo(r * .55, -r * 1.25); c.closePath(); c.fill();
+      c.rotate(-Math.sin(t * 2) * .25);
     } else if (o.shape === 'rocket') {
       c.rotate(dir);
       c.fillStyle = col.g; c.beginPath(); c.moveTo(-r * .9, -r * .7); c.lineTo(-r * .2, 0); c.lineTo(-r * .9, r * .7); c.closePath(); c.fill();
@@ -714,6 +1515,7 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     if (id === 'ember') { c.fillStyle = colorOf(color).g; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); }
     else if (id === 'sparkle') { c.fillStyle = Math.floor(seed) % 2 ? '#fff3a0' : '#ffffff'; c.beginPath(); for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4 + seed, rr = k % 2 ? r * .35 : r * 1.1; c.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); } c.closePath(); c.fill(); }
     else if (id === 'plasma') { c.strokeStyle = '#8fe8ff'; c.lineWidth = 2; c.beginPath(); c.arc(x, y, r * 1.1, 0, TAU); c.stroke(); c.fillStyle = 'rgba(143,232,255,.4)'; c.fill(); }
+    else if (id === 'gold') { c.fillStyle = Math.floor(seed) % 3 ? '#ffd23f' : '#fff3a0'; c.beginPath(); c.arc(x, y, r * .8, 0, TAU); c.fill(); c.fillStyle = 'rgba(255,255,255,.75)'; c.fillRect(x - r * 1.2, y - .8, r * 2.4, 1.6); c.fillRect(x - .8, y - r * 1.2, 1.6, r * 2.4); }
     else if (id === 'rainbow') { c.fillStyle = `hsl(${(seed * 40) % 360},95%,62%)`; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); }
     c.globalAlpha = 1;
   }
@@ -970,12 +1772,14 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     const box = $('items'); box.innerHTML = '';
     for (const it of CATALOG[tab]) {
       const own = isOwned(tab, it), b = document.createElement('button');
-      b.type = 'button'; b.className = 'item' + (own ? '' : ' locked') + (!own && wallet < it.price ? ' poor' : '');
+      const lockLv = !own && IP && it.lvl && !IP.unlocked(it.lvl) ? it.lvl : 0, excl = !own && it.excl;
+      if (excl && !IP) continue;   // reward looks only exist where the economy runs
+      b.type = 'button'; b.className = 'item' + (lockLv || excl ? ' gated' : own ? '' : ' locked') + (!own && !excl && !lockLv && wallet < it.price ? ' poor' : '');
       b.setAttribute('aria-pressed', String(skin[tab] === it.id));
       const c = document.createElement('canvas'); c.width = 104; c.height = 104; b.appendChild(c);
       const n = document.createElement('span'); n.textContent = it.name; b.appendChild(n);
       const pr = document.createElement('span'); pr.className = 'price';
-      pr.innerHTML = own ? (skin[tab] === it.id ? 'Using' : 'Owned') : `<span class="star-icon" style="width:12px;height:12px"></span>${it.price}`;
+      pr.innerHTML = own ? (skin[tab] === it.id ? 'Using' : 'Owned') : excl ? IP.exclusiveLabel(it.excl) : lockLv ? 'Level ' + lockLv : `<span class="star-icon" style="width:12px;height:12px"></span>${it.price}`;
       b.appendChild(pr);
       const o = Object.assign({}, skin, { [tab]: it.id }), cc = c.getContext('2d');
       if (tab === 'trail') { for (let i = 0; i < 6; i++) trailDot(cc, it.id, 14 + i * 12, 60 - Math.sin(i * .6) * 12, 3 + i * 1.2, i / 6 + .2, i * 1.3, skin.color); drawSpark(cc, 88, 46, 11, o); }
@@ -983,6 +1787,8 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
       b.addEventListener('pointerdown', stop);
       b.addEventListener('click', e => {
         stop(e);
+        if (excl) { toast(it.name + ': ' + IP.exclusiveLabel(it.excl)); if (it.excl === 'starter') IP.openStore('coins'); else IP.openDaily(); return; }
+        if (lockLv) { toast(`Reach level ${lockLv} to unlock ${it.name}.`); beep(200, .12, 'square', .05); return; }
         if (!own) {
           if (wallet < it.price) { toast(`You need ${it.price - wallet} more stars for ${it.name}.`); beep(200, .12, 'square', .05); return; }
           wallet -= it.price; owned[tab + ':' + it.id] = true; store.set('wallet', wallet); store.set('owned', owned);
@@ -1001,7 +1807,18 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   let breaking = false;
   function again() { if (breaking) return; breaking = true; const go = () => { breaking = false; start(); }; if (window.InkMoney) InkMoney.breakTime().then(go, go); else go(); }
   function start() {
+    if (IP && IP.isOpen()) IP.close();
     P = modeParams(mode); reset(); state = 'play'; hideAll();
+    g.plus = IP ? IP.runStart() : null;
+    if (g.plus) {
+      const PL = g.plus;
+      if (PL.magnetStart) g.magnet = Math.max(g.magnet, PL.magnetStart);
+      if (PL.shield) g.shield = 1;
+      if (PL.slowmo) g.slow = Math.max(g.slow, 5);
+      g.spare = IP.has('backupShield') ? 1 : 0;                  // Backup Shield: the shield comes back once
+      g.lucky = .06 * IP.tier('luckyStars');                      // Lucky Stars: chance a star counts double
+      g._pt = {};
+    }
     if (window.InkMoney) InkMoney.gameplayStart();
     ui.score.hidden = false; setScore(0); paintWallet();
     beep(440, .1, 'triangle'); beep(660, .12, 'triangle', .1, 0, .09);
@@ -1017,30 +1834,45 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   function crash(how) {
     if (g.invuln > 0) return;
     const [px, py] = polar(g.ang, g.radNow);
-    if (g.shield) { g.shield = 0; g.invuln = 1; burst(px, py, '#78d2ff', 24, 220); pop(px, py - 30, 'Saved!', '#78d2ff', 26); beep(300, .2, 'triangle', .1, 400); buzz(20); shakeOn(6); flashOn('120,210,255', .4); return; }
+    if (g.shield) { g.shield = 0; g.invuln = 1; if (g.spare > 0) { g.spare--; g.shieldBack = 4; } burst(px, py, '#78d2ff', 24, 220); pop(px, py - 30, 'Saved!', '#78d2ff', 26); beep(300, .2, 'triangle', .1, 400); buzz(20); shakeOn(6); flashOn('120,210,255', .4); return; }
     state = 'over'; overAt = performance.now(); g.deathBy = how || 'meteor'; flashOn('255,90,90', .6);
     if (window.InkMoney) InkMoney.gameplayStop();
     g.shake = reduceMotion ? 0 : 14;
     burst(px, py, colorOf(skin.color).g, 40, 260); burst(px, py, '#ffd23f', 20, 180);
     beep(220, .3, 'sawtooth', .12, -170); buzz([30, 40, 60]);
-    const isBest = g.score > best;
+    const prevBest = best, isBest = g.score > best;
     if (isBest) { best = g.score; store.set('best', best); }
-    wallet += g.starsRun; store.set('wallet', wallet); g.committed = g.starsRun;
+    const bonus = IP ? IP.bonusCoins(g.starsRun) : 0;     // Star Value upgrade and Coin Rush booster
+    wallet += g.starsRun + bonus; store.set('wallet', wallet); g.committed = g.starsRun + bonus;
     g.histEntry = { s: g.score, m: mode }; history.push(g.histEntry); history = history.slice(-20); store.set('history', history);
-    setTimeout(() => {
-      if (state !== 'over') return;
+    // "Keep going?" (an Extra Life, stars or a video; InkPlus decides, at most twice a run). The game-over screen waits for it.
+    let offerOpen = false, timerDone = false;
+    if (IP) {
+      const offer = IP.deathOffer({ revive() {}, time: g.t, score: g.score, best: prevBest });
+      offerOpen = IP.isOpen();   // false when there's nothing to offer or an Extra Life is used straight away
+      offer.then(ok => {
+        offerOpen = false;
+        if (ok && state === 'over' && revive(true)) return;
+        if (timerDone) showOver();
+      });
+    }
+    setTimeout(() => { timerDone = true; if (!offerOpen) showOver(); }, 260);
+    function showOver() {
+      if (state !== 'over' || !ui.over.hidden) return;
       ui.finalScore.textContent = g.score; ui.finalBest.textContent = 'Best ' + best;
-      ui.finalStars.textContent = `+${g.starsRun} stars (${wallet} total)`;
+      ui.finalStars.textContent = `+${g.starsRun + bonus} stars (${wallet} total)`;
+      if (IP) { const info = IP.runEnd({ time: g.t - (g.xpT || 0), coins: g.starsRun - (g.xpG || 0), score: g.score }); g.xpT = g.t; g.xpG = g.starsRun; IP.resultCard($('inkPlusRes'), info); }
       ui.newBest.hidden = !isBest; ui.tip.textContent = 'Tip: ' + TIPS[Math.floor(Math.random() * TIPS.length)];
       ui.score.hidden = true; ui.powers.innerHTML = ''; lastPw = ''; ui.over.hidden = false; paintWallet();
-      if (window.InkMoney) { const got = g.starsRun; InkMoney.rewardButton($('inkReward'), { amount: got, min: 5, unit: 'stars', grant: n => { wallet += n; store.set('wallet', wallet); ui.finalStars.textContent = `+${got + n} stars (${wallet} total)`; paintWallet(); } }); }
-    }, 260);
+      if (window.InkMoney) { const got = g.starsRun; InkMoney.rewardButton($('inkReward'), { amount: got, min: 5, unit: 'stars', grant: n => { wallet += n; store.set('wallet', wallet); ui.finalStars.textContent = `+${got + bonus + n} stars (${wallet} total)`; paintWallet(); } }); }
+    }
   }
   // Continue hook: brings a just-lost run back once, with the space ahead cleared and ~2 s of invulnerability.
   // For a future "continue" button: window.gameRevive() returns true if it revived, false otherwise.
-  function revive() {
-    if (state !== 'over' || !g || g.revived) return false;
-    g.revived = true;
+  // again = true only for the InkPlus offer, which allows a second continue in the same run.
+  function revive(again) {
+    if (state !== 'over' || !g || (g.revived && !again) || (g.revives || 0) >= 2) return false;
+    g.revived = true; g.revives = (g.revives || 0) + 1; if (g._pt) g._pt = {};
     // un-save what crash() saved, so this run's stars and history count once, when it really ends
     wallet -= g.committed; g.committed = 0; store.set('wallet', wallet);
     if (g.histEntry && history[history.length - 1] === g.histEntry) { history.pop(); store.set('history', history); }
@@ -1056,6 +1888,7 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   }
   function onTap(e) {
     if (e) e.preventDefault();
+    if (IP && IP.isOpen()) return;
     if (state === 'play') hop();
     else if (state === 'over' && performance.now() - overAt > 450) again();
   }
@@ -1063,6 +1896,7 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   ui.over.addEventListener('pointerdown', onTap);
   window.addEventListener('keydown', e => {
     if (!['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) return;
+    if (IP && IP.isOpen()) return;
     e.preventDefault(); if (e.repeat) return;
     if (state === 'menu' && ui.shop.hidden) start(); else onTap();
   });
@@ -1096,6 +1930,7 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
     g.t += dt;
     g.ang += speed() * dt * g.dir;
     for (const k of ['magnet', 'slow', 'invuln']) if (g[k] > 0) g[k] -= rawDt;
+    if (g.shieldBack > 0 && (g.shieldBack -= rawDt) <= 0) { g.shield = 1; const [bx, by] = polar(g.ang, g.radNow); pop(bx, by - 26, 'Shield back!', '#78d2ff', 24); beep(660, .12, 'triangle', .08); }
     if (g.comboT > 0) { g.comboT -= dt; if (g.comboT <= 0) g.combo = 0; }
     if (g.styleT > 0) { g.styleT -= dt; if (g.styleT <= 0) { if (g.mult > 1) { const [sx, sy] = polar(g.ang, g.radNow); pop(sx, sy - 40, 'Style lost', '#d8c8ff', 18); } g.mult = 1; g.styleN = 0; } }
     eventTick();
@@ -1136,7 +1971,7 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
       if (!s.got && Math.hypot(px - sx, py - sy) < pr + R.star()) {
         s.got = true; g.combo = g.comboT > 0 ? g.combo + 1 : 1; g.comboT = 1.4;
         const col = s.pts ? '#ffe9a8' : '#ffd23f';
-        if (s.pts) { if (g.ev) g.ev.got++; } else { g.starsRun++; paintWallet(); } // shower sparks are points only
+        if (s.pts) { if (g.ev) g.ev.got++; } else { g.starsRun += g.lucky && Math.random() < g.lucky ? 2 : 1; paintWallet(); } // shower sparks are points only
         const pts = s.pts ? 2 : 3 + Math.min(g.combo - 1, 4); // stars score as before; shower sparks are a flat 2
         setScore(g.score + pts); burst(sx, sy, col, 18, 160);
         pop(sx, sy - 24, g.combo > 1 ? `+${pts} combo x${g.combo}` : `+${pts}`, col);
@@ -1347,14 +2182,35 @@ html, body { margin: 0; padding: 0; background: #120d2b; overscroll-behavior: no
   function frame(now) {
     let dt = Math.min((now - last) / 1000, .05); last = now;
     if (paused) dt = 0;
-    update(dt); draw(); drawPreview();
+    update(dt); if (state === 'play' && g._pt) stretchPowers(); draw(); drawPreview();
     requestAnimationFrame(frame);
   }
+  // Longer Power-ups upgrade: when a power timer jumps up (a pickup), stretch the new time.
+  function stretchPowers() {
+    const m = g.plus ? g.plus.powerMult : 1; if (m <= 1) return;
+    for (const f of ['magnet', 'slow']) { const v = g[f], old = g._pt[f] || 0; if (v > old + .5) g[f] = v + (v - old) * (m - 1); g._pt[f] = g[f]; }
+  }
   window.__orbit = { get state() { return state; }, get g() { return g; }, tap: onTap, start, setMode: m => { mode = m; }, hitAt, revive };
-  window.gameRevive = revive;                                            // continue hook (once per run)
+  window.gameRevive = () => revive(false);                               // continue hook (once per run)
   window.gameCanRevive = () => state === 'over' && !!g && !g.revived;
   window.addEventListener('resize', resize);
   resize(); paintSound(); reset(); showMenu();
+  if (IP) {
+    const owns = (cat, id) => !!owned[cat + ':' + id], give = (cat, id) => { owned[cat + ':' + id] = true; store.set('owned', owned); };
+    IP.init({ game: 'orbithop', currency: { name: 'Stars', one: 'Star', color: '#ffd23f' }, econ: 0.25, beep: (f, t) => beep(f, t, 'triangle', .06),
+      wallet: { get: () => wallet, add: n => { wallet = Math.max(0, wallet + n); store.set('wallet', wallet); paintWallet(); } },
+      features: { magnet: true, power: true, slowmo: true, shield: true, revive: true },
+      upgrades: { luckyStars: { name: 'Lucky Stars', desc: 'Each star has a 6% chance per level to count double.', costs: [250, 550, 1000], locks: [4, 8, 13], icon: 'star', col: '#ffd23f' } },
+      boosters: { backupShield: { name: 'Backup Shield', desc: 'Your shield comes back once, 4 s after it breaks.', price: 110, lvl: 6, icon: 'shield', col: '#78d2ff' } },
+      lockedLooks: () => ['color', 'shape', 'trail'].reduce((a, c) => a.concat(CATALOG[c].filter(i => i.lvl > 0)), []),
+      exclusives: {
+        streak7: { name: 'Gold Stream trail', owned: () => owns('trail', 'gold'), grant: () => give('trail', 'gold') },
+        streak14: { name: 'Royal Gem shape', owned: () => owns('shape', 'gem'), grant: () => give('shape', 'gem') },
+        starter: { name: 'Nova color', owned: () => owns('color', 'nova'), grant: () => give('color', 'nova') } } });
+    IP.toast = toast;
+    IP.canPopup = () => state === 'menu' && ui.shop.hidden;
+    IP.menu($('inkPlus'));
+  }
   if (window.InkMoney) { InkMoney.init({ game: 'orbithop' }); InkMoney.toast = toast; InkMoney.menuBar($('inkMenu')); InkMoney.loaded(); }
   requestAnimationFrame(t => { last = t; frame(t); });
 })();
