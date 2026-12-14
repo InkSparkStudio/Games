@@ -25,4 +25,6 @@ The home page (`index.html`, with `icons/` and `favicon.svg`) lists every game, 
 - `deepcast/` – Deep Cast
 - `snackshack/` – Snack Shack
 
+`privacy/` and `terms/` hold the Privacy Policy and Terms of Service, linked from the home page footer.
+
 Each game's phone app downloads its folder's `index.html` on start, so a change pushed here reaches the installed apps without a new APK. Each folder is built from that game's app project (`web-dist/`); see the app project's BUILD.md.
