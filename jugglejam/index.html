@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<meta name="game-build" content="2026-12-11T19:09:57Z">
+<meta name="game-build" content="2026-12-14T14:44:43Z">
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -29,6 +29,9 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
 .ci{width:18px;height:18px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff3a8,var(--gold) 55%,#d69a12);box-shadow:0 0 0 2px #b77d0c inset;display:inline-block;flex:none}
 .score{text-align:center;font:700 clamp(44px,12vw,62px)/1 var(--display);text-shadow:0 4px 0 rgba(0,0,0,.3);font-variant-numeric:tabular-nums}
 .sub{font:800 12px var(--body);opacity:.9;margin-top:3px}
+.rmini{margin:4px auto 0;width:150px;height:6px;border-radius:3px;background:rgba(255,255,255,.18);overflow:hidden;position:relative}.rmini:empty{display:none}.rmini i{position:absolute;left:0;top:0;bottom:0;border-radius:3px}
+.rlab{font:800 11px var(--body);opacity:.9;margin-top:2px;min-height:13px}
+.score.bump{transform:scale(1.12)}.score{transition:transform .08s}
 .combo{font:700 18px var(--display);color:var(--gold);min-height:22px;margin-top:2px;text-shadow:0 2px 0 rgba(0,0,0,.3)}
 .powers{display:flex;gap:6px;justify-content:center;margin-top:4px;min-height:24px;flex-wrap:wrap}
 .pw{font:800 12px var(--body);padding:3px 9px;border-radius:999px;background:var(--sheet);border:2px solid currentColor}
@@ -515,13 +518,17 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
  * Where it runs (same rules as InkMoney):
  *   app         real purchases through Google Play Billing (@capgo/native-purchases), products listed in INK_APP.iap
  *               If INK_APP.iapTest is true and the store has no such product yet, a purchase is simulated (marked TEST).
- *   web         no real-money purchases; the Coins tab says packs are in the Android app.
+ *   web         no real-money purchases by default; the Coins tab says packs are in the Android app.
+ *               With the web switch on (window.INK_WEB.packs.on, from money/web-packs.json via web_config.py), packs are
+ *               bought in the InkSpark Shopify shop and the order email gives a code that the player types in here.
+ *               The app never shows the shop checkout (Google Play requires Play Billing for in-app items).
  *   crazygames / poki  no purchases and no mention of them.
  *   Test purchases can also be turned on in a browser with localStorage 'inkplus-test' = '1' (for checking the flow).
  *
  * Kind-to-players rules this code keeps (don't undo):
  *   - Nothing ever blocks play. Every offer has a plain "No thanks" and closes on its own choice.
- *   - Purchases have fixed, listed contents. No random rewards, no fake countdowns, no "limited time" wording.
+ *   - Purchases have fixed, listed contents. No random rewards and no fake countdowns: a time limit is only shown when it
+ *     is real (the weekly deals and seasons in InkClimb end on the date they show).
  *   - The Starter Pack card shows at most once every 2 days, 4 times in total, only after the 3rd run, and only where it can be bought.
  *   - The death offer only appears when the run was worth continuing (12+ seconds or 40%+ of your best), at most twice per run.
  *   - Everything can be earned by playing: run coins, level-up gifts, login streak, free videos.
@@ -634,7 +641,49 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
   }
 
   /* ---------- Purchases (app only) ---------- */
-  var allIds = function () { return PACKS.map(function (p) { return p.id; }).concat([STARTER.id, BUNDLE.id]); };
+  // Extra products registered by InkClimb (season pass, weekly deal, VIP). They only go on sale where extraSells() is true.
+  var EXTRA = {};
+  function extraSells() { return testMode() || (mode === 'app' && APP.climbIap === true); }
+  var allIds = function () { return PACKS.map(function (p) { return p.id; }).concat([STARTER.id, BUNDLE.id]).concat(extraSells() ? Object.keys(EXTRA).filter(function (i) { return !EXTRA[i].sub; }) : []); };
+  // ---- Web packs: bought in the InkSpark shop, redeemed with a code (see money/web-packs/README.md) ----
+  // Game codes (2 letters) used in Shopify SKUs (IP-<code>-<pack>) and in redeem codes <code><pack><qty>-<order>-<check>.
+  var GAMECODE = { shardkeep: 'SK', paperRapids: 'PR', dashbounce: 'DB', orbithop: 'OH', shieldSpin: 'SS', pulsePop: 'PP', snowballRoll: 'SB',
+    zipLineKid: 'ZL', skyTurret: 'ST', hiveHold: 'HH', switchYard: 'SY', skyCake: 'SC', beamBounce: 'BB', colorTide: 'CT', fireflyJar: 'FJ',
+    juggleJam: 'JJ', ghostLight: 'GL', puffLander: 'PL', deepCast: 'DC', snackShack: 'SN' };
+  var WEBPACK = { S: STARTER.id, B: BUNDLE.id, X: 'coins_small', M: 'coins_medium', L: 'coins_large', H: 'coins_huge', P: 'season_pass', Q: 'season_pass_plus', W: 'weekly_deal' };
+  function webCfg() { var w = window.INK_WEB && window.INK_WEB.packs; return mode === 'web' && w && w.on ? w : null; }
+  function gameCode() { return GAMECODE[cfg.game] || ''; }
+  function webUrl(letter) {
+    var w = webCfg(); if (!w) return '';
+    var v = w.variants && w.variants[gameCode()] && w.variants[gameCode()][letter];
+    var h = w.handles && w.handles[letter]; if (!h) return '';
+    return (w.shop || 'https://inksparkstudio.com').replace(/\/$/, '') + '/products/' + h + (v ? '?variant=' + v : '') +
+      (v ? '&' : '?') + 'utm_source=inkspark-games&utm_medium=web&utm_campaign=' + encodeURIComponent(cfg.game);
+  }
+  function sha256hex(text) {
+    if (!(window.crypto && crypto.subtle && window.TextEncoder)) return Promise.resolve('');
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (b) {
+      return Array.prototype.map.call(new Uint8Array(b), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    });
+  }
+  // Resolves { ok, msg }.
+  function redeemCode(code) {
+    var c = String(code || '').toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    var m = /^([A-Z]{2})([SBXMLHPQW])([1-9])-?(\d{1,9})-?([A-F0-9]{6})$/.exec(c);
+    if (!m) return Promise.resolve({ ok: false, msg: 'That code doesn\'t look right. Check it and try again.' });
+    if (m[1] !== gameCode()) return Promise.resolve({ ok: false, msg: 'That code is for a different game. Enter it in the game you bought it for.' });
+    var key = m[1] + m[2] + m[3] + '-' + m[4];
+    D.codes = D.codes || [];
+    return sha256hex('inkspark-pack:' + m[1] + m[2] + m[3] + ':' + m[4]).then(function (h) {
+      if (!h || h.slice(0, 6).toUpperCase() !== m[5]) return { ok: false, msg: 'That code doesn\'t look right. Check it and try again.' };
+      if (D.codes.indexOf(key) >= 0) return { ok: false, msg: 'That code was already used on this device.' };
+      if (m[2] === 'S' && D.offer.bought) return { ok: false, msg: 'You already have the Starter Pack in this game.' };
+      D.codes.push(key);
+      for (var i = 0; i < +m[3]; i++) grantProduct(WEBPACK[m[2]], key + '#' + i);
+      changed();
+      return { ok: true, msg: 'Code accepted. Thank you!' };
+    });
+  }
   function testMode() { return testFlag || (mode === 'app' && !!APP.iapTest); }
   function sellsHere() { return mode === 'app' || testFlag; }
   function priceOf(id, usd) { if (prices[id]) return prices[id]; return testMode() ? usd : ''; }
@@ -650,6 +699,10 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
         changed();
       }, function () {});
     }).then(function () {
+      // Active subscriptions (InkSpark VIP): keep them on while Google Play says they are active.
+      if (extraSells() && Object.keys(EXTRA).some(function (i) { return EXTRA[i].sub; })) Pay.getPurchases({ productType: 'subs' }).then(function (r) {
+        (r && r.purchases || []).forEach(function (t) { var x = t && EXTRA[t.productIdentifier]; if (x && x.sub && x.active && (t.purchaseState == null || String(t.purchaseState) === '1')) try { x.active(t); } catch (e) {} });
+      }, function () {});
       // A Starter Pack bought before (reinstall, new phone): hand it back once on this install.
       return Pay.getPurchases({ productType: 'inapp' }).then(function (r) {
         (r && r.purchases || []).forEach(function (t) {
@@ -662,7 +715,8 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
     if (token && D.tokens.indexOf(token) >= 0) return false;
     if (token) { D.tokens.push(token); D.tokens = D.tokens.slice(-60); }
     var p = PACKS.filter(function (x) { return x.id === id; })[0];
-    if (p) { addCoins(k(p.amount)); }
+    if (EXTRA[id]) { try { EXTRA[id].grant(token); } catch (e) {} }
+    else if (p) { addCoins(k(p.amount)); }
     else if (id === STARTER.id) { addCoins(k(STARTER.coins)); giveItems(STARTER.items); D.offer.bought = true; grantExclusive('starter'); }
     else if (id === BUNDLE.id) { giveItems(BUNDLE.items); }
     changed(); return true;
@@ -674,8 +728,8 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
       return Promise.resolve(true);
     }
     if (!Pay || !canBuy || !prices[id]) { toast('The store isn\'t ready yet. Try again later.'); return Promise.resolve(false); }
-    var once = id === STARTER.id;
-    return Pay.purchaseProduct({ productIdentifier: id, productType: 'inapp', quantity: 1, isConsumable: !once }).then(function (t) {
+    var once = id === STARTER.id || !!(EXTRA[id] && EXTRA[id].once), isSub = !!(EXTRA[id] && EXTRA[id].sub);
+    return Pay.purchaseProduct({ productIdentifier: id, productType: isSub ? 'subs' : 'inapp', quantity: 1, isConsumable: !once && !isSub }).then(function (t) {
       var st = t && t.purchaseState;
       if (st != null && String(st) !== '1') { toast('Your purchase is pending. It will arrive when Google Play confirms it.'); return false; }
       grantProduct(id, (t && (t.transactionId || t.orderId)) || ('t' + Date.now()));
@@ -821,7 +875,7 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
     t.textContent = s; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(function () { t.hidden = true; }, 2200);
   }
   // Reward videos (InkMoney). Every free reward has a daily cap so videos stay optional.
-  var CAPS = { coins: 3, booster: 2, daily: 1 };
+  var CAPS = { coins: 3, booster: 2, daily: 1, season: 2, reroll: 1, rank: 2, event: 1, key: 1 };
   function vidOk() { var M = window.InkMoney; return !!(M && M.canReward && M.canReward()); }
   function vidLeft(kind) { var v = D.vid || (D.vid = {}); if (v.d !== today()) { D.vid = v = { d: today() }; } return CAPS[kind] - (v[kind] || 0); }
   function vidUse(kind) { vidLeft(kind); D.vid[kind] = (D.vid[kind] || 0) + 1; save(); }
@@ -968,6 +1022,24 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
         body.appendChild(x.r);
       });
       if (!any) body.appendChild(el('div', 'ip-note', cfg.currency.name + ' packs aren\'t on sale yet. Check back soon.'));
+    } else if (webCfg()) {
+      var w = webCfg(), pr = w.prices || {};
+      body.appendChild(el('div', 'ip-note', 'Buy a pack in the InkSpark Studio shop. Your order email has a code: enter it below to get your ' + esc(cfg.currency.name.toLowerCase()) + '. Codes work in this game, once per device.')).style.margin = '0 4px 6px';
+      var rows = [['S', 'Starter Pack (one time)', fmt(k(STARTER.coins)) + ' ' + cfg.currency.name + ', ' + itemsText(STARTER.items)], ['B', 'Booster Bundle', itemsText(BUNDLE.items)]];
+      PACKS.forEach(function (p) { var L = { coins_small: 'X', coins_medium: 'M', coins_large: 'L', coins_huge: 'H' }[p.id]; rows.push([L, fmt(k(p.amount)) + ' ' + cfg.currency.name, p.name]); });
+      rows.forEach(function (r) {
+        var url = webUrl(r[0]); if (!url || !pr[r[0]] || (r[0] === 'S' && D.offer.bought)) return;
+        var x = rowBase(r[0] === 'S' || r[0] === 'B' ? 'gift' : 'coin', r[0] === 'S' || r[0] === 'B' ? '#ff4fa3' : (cfg.currency.color || '#ffcf3a'), esc(r[1]), esc(r[2]));
+        x.r.appendChild(button('ip-p', esc(pr[r[0]]), function () { var win = window.open(url, '_blank', 'noopener'); if (!win) window.location.href = url; }));
+        body.appendChild(x.r);
+      });
+      var rc = rowBase('gift', '#34d399', 'Have a code?', 'From your InkSpark Studio order email');
+      rc.r.appendChild(button('ip-g', 'Enter code', function () {
+        var code = window.prompt('Enter your ' + (cfg.name || 'game') + ' pack code');
+        if (!code) return;
+        redeemCode(code).then(function (r) { toast(r.msg); if (r.ok) { beep(990, 0.15); openStore('coins'); } });
+      }));
+      body.appendChild(rc.r);
     } else if (mode === 'web') {
       body.appendChild(el('div', 'ip-note', cfg.currency.name + ' packs, the Starter Pack and the Booster Bundle are sold in the InkSpark Studio Android app. Here on the web you earn everything by playing.')).style.margin = '0 4px 6px';
     }
@@ -1210,7 +1282,7 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
   function init(o) {
     o = o || {};
     cfg = {
-      game: o.game || 'game', econ: o.econ || 1,
+      game: o.game || 'game', econ: o.econ || 1, name: o.name || String(document.title || '').split(/[|:]/)[0].trim(),
       currency: Object.assign({ name: 'Coins', one: 'Coin', color: '#ffcf3a' }, o.currency || {}),
       wallet: o.wallet || { get: function () { return 0; }, add: function () {} },
       upgrades: {}, boosters: {}, extraUpgrades: [], extraBoosters: [],
@@ -1272,6 +1344,21 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
     _claimDaily: claimDaily,
     _streak: streakState,
     _grant: grantProduct,
+    redeemCode: redeemCode,
+    // Building blocks for InkClimb (money/inkclimb.js): same look, same wallet, same purchase and video rules.
+    _kit: {
+      k: function (n) { return k(n); }, fmt: fmt, coins: coins, addCoins: function (n) { addCoins(n); }, spend: spend, giveItems: function (it) { giveItems(it); changed(); }, itemsText: function (it) { return itemsText(it); },
+      icon: icon, el: el, esc: esc, button: button, coinIcon: function (s) { return coinIcon(s); }, overlay: overlay, closeOv: closeOv, head: head, addCss: addCss, guard: guard,
+      toast: function (s) { toast(s); }, beep: beep, vidOk: vidOk, vidLeft: function (kind) { return vidLeft(kind); }, vidWord: vidWord, watch: watch, changed: function () { changed(); },
+      mode: mode, testMode: testMode, extraSells: extraSells, priceOf: priceOf, buy: buy, today: today, dayDiff: dayDiff,
+      cfg: function () { return cfg; }, inv: function () { return D.inv; }, streakLast: function () { return D.st.last; },
+      addProducts: function (list) { list.forEach(function (p) { EXTRA[p.id] = p; }); },
+      purchasable: function (id) { return purchasable(id); },
+      webUrl: function (letter) { var w = webCfg(); return w && w.prices && w.prices[letter] ? webUrl(letter) : ''; },
+      webPrice: function (letter) { var w = webCfg(); return (w && w.prices && w.prices[letter]) || ''; },
+      redeem: function () { var code = window.prompt('Enter your ' + (cfg.name || 'game') + ' pack code'); if (!code) return; redeemCode(code).then(function (r) { toast(r.msg); if (r.ok) beep(990, 0.15); }); }
+    },
+    gameCode: function () { return gameCode(); },
     toast: null,
     onOpen: null,
     onClose: null,
@@ -1281,11 +1368,856 @@ html, body { margin: 0; padding: 0; background: #2a0a1e; overscroll-behavior: no
 })();
 
 </script>
+<script id="ink-climb">
+/* InkClimb: the "reasons to keep climbing" layer shared by every InkSpark Studio game.
+ * Inlined into each game page by money/inline.js (as <script id="ink-climb">, right after InkPlus).
+ * It hooks into InkPlus (init / menu / runEnd / resultCard), so every game that uses InkPlus gets it with no game changes.
+ *
+ * What players get:
+ *   - Ranks from Bronze to Ink Immortal (and endless Immortal II, III ...) set by your best score, each with a reward
+ *   - A 40-tier Season Pass (28-day seasons): free track for everyone, a Premium track (real money, off by default)
+ *   - Daily missions (3) and weekly missions (2) with coins and season XP
+ *   - A weekly event with its own points, milestones and an exclusive prize, plus your top runs this week and all time
+ *   - The Locker: screen themes, frames, tap effects, new-best celebrations and titles (plus a game's own looks)
+ *   - Weekly deals (coin prices, real end date), a Weekly Value Pack and InkSpark VIP (real money, off by default)
+ *   - Keys and chests. Keys are EARN-ONLY: the daily login reward, one video a day, finishing all 3 daily missions,
+ *     reaching a new rank, and the 3rd weekly event milestone. Keys are never sold for real money or coins, no product,
+ *     deal, pass track or VIP perk gives keys, and chests open only with keys. Chest odds are shown in the game.
+ *     (This keeps the Google Play "no paid loot boxes" answer true. Don't add a key source that money or coins can buy.)
+ *
+ * Real money: new products (season_pass, season_pass_plus, weekly_deal, vip_monthly) only go on sale where
+ * InkPlus._kit.extraSells() is true: test mode, or the Android app with INK_APP.climbIap === true. Off everywhere else.
+ * Fixed listed contents, no random rewards, no loot boxes. Time limits shown are real (seasons and weeks end on the shown date).
+ *
+ * A game can tell InkClimb more with InkClimb.config({ par, best, canvas, looks }):
+ *   par    a good score for this game (Platinum rank = par). Default: worked out from the first runs.
+ *   best   the game's saved best score (so existing players start at their real rank)
+ *   canvas the main game canvas (screen themes are applied to it). Default: #game or the largest canvas.
+ *   looks  the game's own reward looks: [{ id: 'hat:flame', name, owned(), grant() }] used by seasons and ranks.
+ */
+(function () {
+  if (window.InkClimb || !window.InkPlus) return;
+  var IP = window.InkPlus, K = null, D = null, KEY = '', ready = false;
+  var C = { par: 0, best: 0, canvas: null, looks: {} };
+  var DAY = 86400000, EPOCH = new Date(2026, 11, 14);   // Monday 14 Dec 2026, local midnight: season 1, week 1
+  var TIER_XP = 150, TIERS = 40, SEASON_DAYS = 28;
+  var reduce = false; try { reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+
+  /* ---------- time ---------- */
+  function dayNum(t) { var d = new Date(t || Date.now()); return Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - EPOCH)/DAY); }
+  function dayDate(n) { return new Date(EPOCH.getFullYear(), EPOCH.getMonth(), EPOCH.getDate() + n); }
+  function seasonIdx() { return Math.max(0, Math.floor(dayNum()/SEASON_DAYS)); }
+  function weekIdx() { return Math.max(0, Math.floor(dayNum()/7)); }
+  function left(endDay) {
+    var ms = dayDate(endDay) - Date.now(); if (ms < 0) ms = 0;
+    var d = Math.floor(ms/DAY), h = Math.floor(ms % DAY/3600000), m = Math.floor(ms % 3600000/60000);
+    return d > 0 ? d + 'd ' + h + 'h' : h > 0 ? h + 'h ' + m + 'm' : m + 'm';
+  }
+  function seasonEnd() { return (seasonIdx() + 1)*SEASON_DAYS; }
+  function weekEnd() { return (weekIdx() + 1)*7; }
+  var SEASON_NAMES = ['Ink Rising', 'Frostbite', 'Neon Nights', 'Sunburst', 'Deep Dive', 'Starfall', 'Thunderstruck', 'Bloom'];
+  function seasonName(i) { i = i == null ? seasonIdx() : i; return 'Season ' + (i + 1) + ': ' + SEASON_NAMES[i % SEASON_NAMES.length]; }
+  function rng(seed) { var h = 2166136261; for (var i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); } return function () { h += 0x6D2B79F5; var t = h; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0)/4294967296; }; }
+
+  /* ---------- the Locker catalog (works in every game: no game drawing needed) ---------- */
+  // k: theme | frame | tap | cele | title.  p: coin price (before the game's economy factor).  x: where it comes from if it can't be bought.
+  var LOOKS = [
+    { id: 'th:none', k: 'theme', n: 'Original', p: 0 },
+    { id: 'th:neon', k: 'theme', n: 'Neon', p: 600, f: 'saturate(1.7) contrast(1.12) brightness(1.05)' },
+    { id: 'th:sunset', k: 'theme', n: 'Sunset', p: 600, f: 'sepia(.35) saturate(1.5) hue-rotate(-18deg)' },
+    { id: 'th:frost', k: 'theme', n: 'Frost', p: 800, f: 'hue-rotate(160deg) saturate(.9) brightness(1.08)' },
+    { id: 'th:candy', k: 'theme', n: 'Candy', p: 900, f: 'hue-rotate(290deg) saturate(1.35)' },
+    { id: 'th:noir', k: 'theme', n: 'Noir', p: 1000, f: 'grayscale(1) contrast(1.25)' },
+    { id: 'th:ink', k: 'theme', n: 'Inkwell', x: 'season', f: 'hue-rotate(200deg) saturate(1.3) contrast(1.1)' },
+    { id: 'th:retro', k: 'theme', n: 'Retro', x: 'premium', f: 'sepia(.65) contrast(1.15) saturate(1.2)' },
+    { id: 'th:toxic', k: 'theme', n: 'Toxic', x: 'event', f: 'hue-rotate(80deg) saturate(1.6)' },
+    { id: 'th:aurora', k: 'theme', n: 'Aurora', x: 'premium', f: 'hue-rotate(120deg) saturate(1.5) brightness(1.06)' },
+    { id: 'th:gold', k: 'theme', n: 'Gilded', x: 'rank', f: 'sepia(.8) saturate(2.2) hue-rotate(-12deg) brightness(1.05)' },
+    { id: 'th:vip', k: 'theme', n: 'Velvet', x: 'vip', f: 'hue-rotate(250deg) saturate(1.4) contrast(1.08)' },
+    { id: 'fr:none', k: 'frame', n: 'No frame', p: 0 },
+    { id: 'fr:neon', k: 'frame', n: 'Neon Edge', p: 500, css: 'box-shadow:inset 0 0 0 3px #4af2ff,inset 0 0 28px rgba(74,242,255,.55)' },
+    { id: 'fr:frost', k: 'frame', n: 'Frost', p: 700, css: 'box-shadow:inset 0 0 0 2px rgba(220,245,255,.9),inset 0 0 50px rgba(170,225,255,.5)' },
+    { id: 'fr:fire', k: 'frame', n: 'Fire Ring', p: 1200, css: 'box-shadow:inset 0 0 0 3px #ff7a1a,inset 0 0 44px rgba(255,90,20,.6);animation:ipcPulse 1.2s ease-in-out infinite' },
+    { id: 'fr:ink', k: 'frame', n: 'Ink Drip', x: 'season', css: 'box-shadow:inset 0 0 0 4px #3b2a9e,inset 0 0 46px rgba(40,20,120,.8)' },
+    { id: 'fr:gold', k: 'frame', n: 'Gold Trim', x: 'rank', css: 'box-shadow:inset 0 0 0 4px #ffd23f,inset 0 0 0 7px rgba(150,100,0,.6),inset 0 0 36px rgba(255,210,63,.45)' },
+    { id: 'fr:prism', k: 'frame', n: 'Prism', x: 'premium', css: 'box-shadow:inset 0 0 0 4px #ff4fa3,inset 0 0 40px rgba(255,79,163,.55);animation:ipcHue 4s linear infinite' },
+    { id: 'fr:event', k: 'frame', n: 'Trophy Glow', x: 'event', css: 'box-shadow:inset 0 0 0 3px #34d399,inset 0 0 40px rgba(52,211,153,.5);animation:ipcPulse 1.6s ease-in-out infinite' },
+    { id: 'fr:vip', k: 'frame', n: 'VIP Velvet', x: 'vip', css: 'box-shadow:inset 0 0 0 4px #b48cff,inset 0 0 0 7px rgba(255,210,63,.7),inset 0 0 40px rgba(180,140,255,.5)' },
+    { id: 'tp:none', k: 'tap', n: 'None', p: 0 },
+    { id: 'tp:spark', k: 'tap', n: 'Sparkle', p: 400 },
+    { id: 'tp:ripple', k: 'tap', n: 'Ripple', p: 500 },
+    { id: 'tp:hearts', k: 'tap', n: 'Hearts', p: 700 },
+    { id: 'tp:stars', k: 'tap', n: 'Starburst', x: 'season' },
+    { id: 'tp:ink', k: 'tap', n: 'Ink Splash', x: 'season' },
+    { id: 'tp:fire', k: 'tap', n: 'Fireworks', x: 'event' },
+    { id: 'tp:bolt', k: 'tap', n: 'Lightning', x: 'rank' },
+    { id: 'tp:coins', k: 'tap', n: 'Coin Shower', x: 'premium' },
+    { id: 'ce:confetti', k: 'cele', n: 'Confetti', p: 0 },
+    { id: 'ce:stars', k: 'cele', n: 'Star Rain', p: 600 },
+    { id: 'ce:fireworks', k: 'cele', n: 'Fireworks', p: 800 },
+    { id: 'ce:ink', k: 'cele', n: 'Ink Burst', x: 'season' },
+    { id: 'ce:gold', k: 'cele', n: 'Gold Rain', x: 'premium' },
+    { id: 'ce:lasers', k: 'cele', n: 'Laser Show', x: 'rank' },
+    { id: 'ti:none', k: 'title', n: 'No title', p: 0 },
+    { id: 'ti:rookie', k: 'title', n: 'Rookie', p: 0 },
+    { id: 'ti:brain', k: 'title', n: 'Big Brain', p: 300 },
+    { id: 'ti:speed', k: 'title', n: 'Speed Demon', p: 300 },
+    { id: 'ti:cool', k: 'title', n: 'Too Cool', p: 300 },
+    { id: 'ti:boss', k: 'title', n: 'The Boss', p: 800 },
+    { id: 'ti:s', k: 'title', n: 'Season Champion', x: 'season' },
+    { id: 'ti:sp', k: 'title', n: 'Season Elite', x: 'premium' },
+    { id: 'ti:vip', k: 'title', n: 'VIP', x: 'vip' },
+    { id: 'ti:e0', k: 'title', n: 'Sprint Star', x: 'event' },
+    { id: 'ti:e1', k: 'title', n: 'Coin Hoarder', x: 'event' },
+    { id: 'ti:e2', k: 'title', n: 'Marathoner', x: 'event' },
+    { id: 'th:void', k: 'theme', n: 'Void', x: 'chest', f: 'invert(.88) hue-rotate(180deg) saturate(1.2)' },
+    { id: 'fr:chest', k: 'frame', n: 'Treasure Glow', x: 'chest', css: 'box-shadow:inset 0 0 0 3px #ffd23f,inset 0 0 60px rgba(255,180,40,.45);animation:ipcPulse 2s ease-in-out infinite' },
+    { id: 'tp:gem', k: 'tap', n: 'Gem Pop', x: 'chest' },
+    { id: 'ce:chest', k: 'cele', n: 'Jackpot', x: 'chest' },
+    { id: 'ti:lucky', k: 'title', n: 'Lucky Star', x: 'chest' }
+  ];
+  var KINDS = [['theme', 'Themes'], ['frame', 'Frames'], ['tap', 'Tap FX'], ['cele', 'Celebrate'], ['title', 'Titles']];
+  var DEF_EQ = { theme: 'th:none', frame: 'fr:none', tap: 'tp:none', cele: 'ce:confetti', title: 'ti:rookie' };
+
+  /* ---------- ranks ---------- */
+  var RANKS = [
+    { n: 'Bronze', c: '#d08a4a', m: 0 }, { n: 'Silver', c: '#c9d3e0', m: 0.35 }, { n: 'Gold', c: '#ffd23f', m: 0.7 },
+    { n: 'Platinum', c: '#7fe8e0', m: 1 }, { n: 'Diamond', c: '#7ac8ff', m: 1.5 }, { n: 'Master', c: '#b48cff', m: 2.2 },
+    { n: 'Grandmaster', c: '#ff6b8a', m: 3 }, { n: 'Legend', c: '#ff9a3a', m: 4.2 }, { n: 'Mythic', c: '#ff4fa3', m: 5.8 },
+    { n: 'Ink Immortal', c: '#ffffff', m: 8 }
+  ];
+  // What each rank gives the first time you reach it.
+  var RANK_GIFT = [null,
+    { c: 100, it: ['ti:r1'] }, { c: 150, it: ['ti:r2', 'fr:gold'] }, { c: 250, it: ['ti:r3'], b: { shield: 2, rush: 1 } },
+    { c: 400, it: ['ti:r4', 'th:gold'] }, { c: 600, it: ['ti:r5', 'tp:bolt'] }, { c: 800, it: ['ti:r6', 'ce:lasers'] },
+    { c: 1100, it: ['ti:r7', 'g:hat:flame'] }, { c: 1500, it: ['ti:r8', 'g:trail:lightning'], b: { life: 2 } }, { c: 2000, it: ['ti:r9'], b: { life: 2, shield: 2, rush: 2 } }];
+  RANKS.forEach(function (r, i) { if (i) LOOKS.push({ id: 'ti:r' + i, k: 'title', n: i === 9 ? 'Ink Immortal' : r.n + ' Climber', x: 'rank' }); });
+  function par() { return C.par || autoPar(); }
+  function autoPar() { var s = (D && D.hist || []).map(function (r) { return r.s; }).sort(function (a, b) { return a - b; }); if (s.length < 3) return 0; return Math.max(10, Math.round(s[Math.floor(s.length*0.6)]*1.6)); }
+  function rankScore(i) {
+    var p = par(); if (!p) return i === 0 ? 0 : Infinity;
+    if (i < RANKS.length) return Math.round(RANKS[i].m*p);
+    return Math.round((RANKS[9].m + 2*(i - 9))*p);        // Immortal II, III ... every 2 x par
+  }
+  function rankName(i) { return i < RANKS.length ? RANKS[i].n : 'Ink Immortal ' + roman(i - 8); }
+  function rankCol(i) { return RANKS[Math.min(i, 9)].c; }
+  function roman(n) { var r = '', v = [[10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']]; v.forEach(function (p) { while (n >= p[0]) { r += p[1]; n -= p[0]; } }); return r; }
+  function rankFor(score) { if (!score || !par()) return 0; var i = 0; while (score >= rankScore(i + 1) && i < 200) i++; return i; }
+  function rankInfo(score) {
+    var s = score == null ? D.best : score, i = rankFor(s), lo = rankScore(i), hi = rankScore(i + 1);
+    return { idx: i, name: rankName(i), col: rankCol(i), next: rankName(i + 1), nextCol: rankCol(i + 1), nextScore: hi, score: s,
+      frac: isFinite(hi) && hi > lo ? Math.max(0, Math.min(1, (s - lo)/(hi - lo))) : 0, known: !!par() };
+  }
+
+  /* ---------- season pass ---------- */
+  // Two reward pools that take turns season by season. Items you already own turn into coins.
+  var POOLS = [
+    { free: ['tp:stars', 'g:trail:inksplash', 'th:ink', 'ce:ink', 'g:hat:inkhorns', 'fr:ink', 'tp:ink', 'ti:s'],
+      prem: ['th:retro', 'g:trail:neonpulse', 'fr:prism', 'tp:coins', 'g:hat:visor', 'ce:gold', 'th:aurora', 'ti:sp'] },
+    { free: ['tp:ripple', 'g:trail:snow', 'th:frost', 'ce:stars', 'g:hat:frostcrown', 'fr:frost', 'tp:stars', 'ti:s'],
+      prem: ['th:aurora', 'g:trail:neonpulse', 'fr:prism', 'ce:gold', 'g:hat:visor', 'tp:coins', 'th:retro', 'ti:sp'] }
+  ];
+  function tierReward(n, prem) {
+    var pool = POOLS[seasonIdx() % POOLS.length];
+    if (n % 5 === 0) return { it: [(prem ? pool.prem : pool.free)[n/5 - 1]], c: prem ? 300 : 150 };
+    if (prem) return n % 5 === 3 ? { b: { rush: 1, shield: 1 } } : n % 5 === 1 ? { b: { life: 1 } } : { c: 60 + 8*n };
+    return n % 2 ? { c: 30 + 5*n } : { b: [{ shield: 1 }, { rush: 1 }, { xp: 1 }, { life: 1 }][(n/2) % 4] };
+  }
+  function seasonData() {
+    var s = seasonIdx();
+    if (!D.ss || D.ss.id !== s) D.ss = { id: s, xp: 0, free: [], prem: [], premium: false };
+    return D.ss;
+  }
+  function tierOf(xp) { return Math.min(TIERS, Math.floor(xp/TIER_XP)); }
+  function hasPremium() { return seasonData().premium || vipOn(); }
+
+  /* ---------- missions ---------- */
+  function avgCoins() { var h = (D.hist || []).slice(-15); if (!h.length) return 15; var t = 0; h.forEach(function (r) { t += r.c || 0; }); return Math.max(5, t/h.length); }
+  function niceGoal(n) { return n < 20 ? Math.max(1, Math.round(n)) : n < 200 ? Math.round(n/5)*5 : n < 2000 ? Math.round(n/50)*50 : Math.round(n/500)*500; }
+  function makeMission(type, size, weekly) {
+    var p = par() || 100, g, f = [0.35, 0.6, 0.9][size];
+    if (type === 'score1') g = niceGoal(p*(weekly ? 1.3 : f));
+    else if (type === 'time1') g = weekly ? 90 : [25, 40, 60][size];
+    else if (type === 'coins') g = niceGoal(avgCoins()*(weekly ? 25 : [2, 3, 4][size]));
+    else if (type === 'runs') g = weekly ? 20 : [3, 4, 6][size];
+    else g = niceGoal(p*(weekly ? 12 : [1.5, 2.2, 3][size]));       // scoreSum
+    return { t: type, g: g, v: 0, done: false, got: false, s: size };
+  }
+  function missionText(m) {
+    var f = K.fmt(m.g), cur = K.cfg().currency.name.toLowerCase();
+    return { score1: 'Score ' + f + ' in one run', time1: 'Last ' + f + ' seconds in one run', coins: 'Collect ' + f + ' ' + cur,
+      runs: 'Play ' + f + ' runs', scoreSum: 'Score ' + f + ' in total' }[m.t];
+  }
+  function missionPrize(m, weekly) { return weekly ? { c: 400, xp: 500, b: { life: 1, rush: 1 } } : { c: 60 + 30*m.s, xp: 100 + 30*m.s }; }
+  function missions() {
+    var d = dayNum(), w = weekIdx();
+    if (!D.ms || D.ms.d !== d) {
+      var r = rng(K.cfg().game + ':d' + d), types = ['score1', 'time1', 'coins', 'runs', 'scoreSum'], pick = [];
+      while (pick.length < 3) { var t = types[Math.floor(r()*types.length)]; if (pick.indexOf(t) < 0) pick.push(t); }
+      D.ms = { d: d, list: pick.map(function (t, i) { return makeMission(t, i, false); }), rr: false };
+    }
+    if (!D.mw || D.mw.w !== w) D.mw = { w: w, list: [makeMission('scoreSum', 2, true), makeMission(w % 2 ? 'runs' : 'score1', 2, true)] };
+    return { daily: D.ms.list, weekly: D.mw.list };
+  }
+  function trackMission(m, run) {
+    if (m.done) return false;
+    if (m.t === 'score1') m.v = Math.max(m.v, run.s);
+    else if (m.t === 'time1') m.v = Math.max(m.v, Math.round(run.t));
+    else if (m.t === 'coins') m.v += run.c;
+    else if (m.t === 'runs') m.v += 1;
+    else m.v += run.s;
+    if (m.v >= m.g) { m.v = m.g; m.done = true; return true; }
+    return false;
+  }
+  function missionsReady() { var M = missions(); return M.daily.concat(M.weekly).filter(function (m) { return m.done && !m.got; }).length; }
+
+  /* ---------- weekly event ---------- */
+  var EVENTS = [
+    { id: 0, n: 'Score Sprint', d: 'Every point you score this week counts.', unit: function () { return par() || 100; }, pts: function (r) { return r.s; }, prize: 'ti:e0' },
+    { id: 1, n: 'Coin Frenzy', d: 'Every coin you collect this week counts.', unit: function () { return niceGoal(avgCoins()*3); }, pts: function (r) { return r.c; }, prize: 'ti:e1' },
+    { id: 2, n: 'Marathon', d: 'Every second you survive this week counts.', unit: function () { return 60; }, pts: function (r) { return Math.round(r.t); }, prize: 'ti:e2' }
+  ];
+  var EV_STEPS = [1, 3, 6, 10, 15], EV_PRIZE = [{ c: 100 }, { b: { shield: 1, rush: 1 } }, { c: 250 }, { b: { life: 2 } }, { c: 400, big: true }];
+  var EV_LOOKS = ['th:toxic', 'tp:fire', 'fr:event'];
+  function eventData() {
+    var w = weekIdx(), e = EVENTS[w % EVENTS.length];
+    if (!D.ev || D.ev.w !== w) D.ev = { w: w, pts: 0, got: [], runs: [], unit: e.unit() };
+    return { e: e, d: D.ev, look: EV_LOOKS[Math.floor(w/EVENTS.length) % EV_LOOKS.length] };
+  }
+  function eventReady() { var E = eventData(); return EV_STEPS.filter(function (s, i) { return E.d.pts >= s*E.d.unit && E.d.got.indexOf(i) < 0; }).length; }
+
+  /* ---------- deals and VIP ---------- */
+  function deals() {
+    var w = weekIdx(), r = rng(K.cfg().game + ':w' + w);
+    var buyable = LOOKS.filter(function (l) { return l.p > 0 && !owns(l.id); });
+    var out = [];
+    for (var i = 0; i < 2 && buyable.length; i++) { var j = Math.floor(r()*buyable.length); var l = buyable.splice(j, 1)[0]; out.push({ id: 'd' + i, look: l.id, price: K.k(l.p*0.7), was: K.k(l.p) }); }
+    var bs = boosterIds(), b1 = bs[Math.floor(r()*bs.length)], b2 = bs[Math.floor(r()*bs.length)], items = {};
+    if (b1) items[b1] = 2; if (b2) items[b2] = (items[b2] || 0) + 2;
+    var full = 0; for (var b in items) full += (K.cfg().boosters[b].price || 100)*items[b];
+    if (bs.length) out.push({ id: 'd2', items: items, price: K.k(full*0.75), was: K.k(full) });
+    return out;
+  }
+  function featuredLook() { var r = rng(K.cfg().game + ':feat' + weekIdx()); var ex = LOOKS.filter(function (l) { return l.p >= 600; }); return ex[Math.floor(r()*ex.length)].id; }
+  var VALUE_PACK = { c: 1200, b: { life: 3, shield: 2 } };
+  var VIP = { daily: 100, xp: 0.25 };
+  function vipOn() { return !!(D.vip && D.vip.until > Date.now()); }
+  function boosterIds() { var b = K.cfg().boosters || {}; return Object.keys(b); }
+
+  /* ---------- owning looks ---------- */
+  function lookDef(id) { for (var i = 0; i < LOOKS.length; i++) if (LOOKS[i].id === id) return LOOKS[i]; return null; }
+  function hostLook(id) { return C.looks[id.slice(2)] || null; }   // 'g:hat:flame' -> looks['hat:flame']
+  function owns(id) {
+    if (id.indexOf('g:') === 0) { var h = hostLook(id); try { return !!(h && h.owned()); } catch (e) { return false; } }
+    var l = lookDef(id); return !!l && (l.p === 0 && !l.x || D.lk.own.indexOf(id) >= 0);
+  }
+  function lookName(id) { if (id.indexOf('g:') === 0) { var h = hostLook(id); return h ? h.name : ''; } var l = lookDef(id); return l ? l.n + (l.k === 'title' ? ' title' : l.k === 'theme' ? ' theme' : l.k === 'frame' ? ' frame' : l.k === 'tap' ? ' tap effect' : ' celebration') : ''; }
+  // Gives a look. Returns its name, or null if it isn't in this game or is already owned (then the caller pays coins instead).
+  function grantLook(id) {
+    if (!id) return null;
+    if (id.indexOf('g:') === 0) { var h = hostLook(id); if (!h) return null; try { if (h.owned()) return null; h.grant(); return h.name; } catch (e) { return null; } }
+    if (!lookDef(id) || owns(id)) return null;
+    D.lk.own.push(id); return lookName(id);
+  }
+  // Pays out a reward { c, b, it, xp }. Returns words for a toast.
+  function pay(r, extraC) {
+    var got = [], c = (r.c || 0) + (extraC || 0);
+    (r.it || []).forEach(function (id) { var nm = grantLook(id); if (nm) got.push(nm); else c += 250; });
+    if (c) { var amt = K.k(c); K.addCoins(amt); got.unshift('+' + K.fmt(amt) + ' ' + K.cfg().currency.name); }
+    if (r.b) { K.giveItems(r.b); got.push(K.itemsText(r.b)); }
+    if (r.xp) { addSeasonXp(r.xp); got.push('+' + r.xp + ' season XP'); }
+    save(); K.changed();
+    return got.join(', ');
+  }
+  function rewardText(r) {
+    var parts = [];
+    if (r.c) parts.push(K.fmt(K.k(r.c)) + ' ' + K.cfg().currency.name);
+    (r.it || []).forEach(function (id) { var n = lookName(id); if (n) parts.push(n); });
+    if (r.b) parts.push(K.itemsText(r.b));
+    if (r.xp) parts.push(r.xp + ' season XP');
+    return parts.join(' + ') || 'Bonus';
+  }
+
+  /* ---------- keys and chests (earn-only keys; see the note at the top) ---------- */
+  var CHESTS = [
+    { id: 'bronze', n: 'Bronze Chest', keys: 1, col: '#d08a4a', odds: [['coins', 50, 'Coins (80 to 150)'], ['boost', 30, '1 booster'], ['look', 15, 'A Locker look you don\'t own'], ['rare', 5, 'A chest-only look']] },
+    { id: 'gold', n: 'Gold Chest', keys: 3, col: '#ffd23f', odds: [['coins', 35, 'Coins (300 to 500)'], ['boost', 25, '2 boosters'], ['look', 25, 'A Locker look you don\'t own'], ['rare', 15, 'A chest-only look']] }
+  ];
+  function giveKeys(n, why) { if (!n) return; D.keys = (D.keys || 0) + n; save(); if (why && K) K.toast('+' + n + ' key' + (n > 1 ? 's' : '') + ' (' + why + ')'); }
+  function openChest(ch) {
+    if ((D.keys || 0) < ch.keys) return null;
+    D.keys -= ch.keys;
+    var roll = Math.random()*100, pick = ch.odds[ch.odds.length - 1][0], acc = 0;
+    for (var i = 0; i < ch.odds.length; i++) { acc += ch.odds[i][1]; if (roll < acc) { pick = ch.odds[i][0]; break; } }
+    var gold = ch.id === 'gold', r = {};
+    if (pick === 'look' || pick === 'rare') {
+      var pool = LOOKS.filter(function (l) { return (pick === 'rare' ? l.x === 'chest' : l.p > 0) && !owns(l.id); });
+      if (pool.length) r.it = [pool[Math.floor(Math.random()*pool.length)].id]; else pick = 'coins';
+    }
+    if (pick === 'boost') { var b = boosterIds(); if (b.length) { r.b = {}; r.b[b[Math.floor(Math.random()*b.length)]] = gold ? 2 : 1; } else pick = 'coins'; }
+    if (pick === 'coins') r.c = gold ? 300 + Math.floor(Math.random()*5)*50 : 80 + Math.floor(Math.random()*8)*10;
+    D.chests = (D.chests || 0) + 1;
+    var words = pay(r);
+    return { words: words, rare: pick === 'rare' || pick === 'look' };
+  }
+
+  /* ---------- save ---------- */
+  function load() {
+    var def = { best: 0, top: [], hist: [], rank: { got: [] }, lk: { own: [], eq: Object.assign({}, DEF_EQ) }, vip: { until: 0, last: -1 }, dl: { w: -1, got: [] }, boostNext: false, runs: 0, keys: 0, keyDay: '', keyMs: -1, chests: 0 };
+    try { D = Object.assign(def, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { D = def; }
+    D.lk.eq = Object.assign({}, DEF_EQ, D.lk.eq || {}); D.lk.own = D.lk.own || []; D.rank.got = D.rank.got || [];
+  }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(D)); } catch (e) {} }
+
+  /* ---------- run end ---------- */
+  function addSeasonXp(n) { var S = seasonData(), before = tierOf(S.xp); S.xp += Math.round(n); return tierOf(S.xp) - before; }
+  var lastRun = null;
+  function onRunEnd(opts, info) {
+    var run = { s: Math.max(0, Math.round(+opts.score || 0)), t: Math.max(0, +opts.time || 0), c: Math.max(0, Math.round(+opts.coins || 0)), d: dayNum() };
+    var out = { newBest: false, rankUp: null, tierUps: 0, sxp: 0, missions: [], evPts: 0, oldRank: rankFor(D.best) };
+    D.runs++;
+    D.hist.push(run); D.hist = D.hist.slice(-40);
+    if (run.s > D.best) { out.newBest = D.best > 0 || D.runs > 1; D.best = run.s; }
+    D.top.push(run); D.top.sort(function (a, b) { return b.s - a.s; }); D.top = D.top.slice(0, 10);
+    var ri = rankFor(D.best); if (ri > out.oldRank) out.rankUp = ri;
+    // season XP: the run's XP from InkPlus, +25% with VIP, +50% with a season boost video
+    var sxp = Math.round((info && info.xp || run.t*2 + run.c)*(vipOn() ? 1 + VIP.xp : 1)*(D.boostNext ? 1.5 : 1));
+    D.boostNext = false;
+    out.sxp = sxp; out.tierUps = addSeasonXp(sxp); out.tier = tierOf(seasonData().xp);
+    var M = missions();
+    M.daily.concat(M.weekly).forEach(function (m) { if (trackMission(m, run)) out.missions.push(missionText(m)); });
+    var E = eventData(), pts = E.e.pts(run); E.d.pts += pts; out.evPts = pts;
+    E.d.runs.push({ s: run.s, t: Math.round(run.t), c: run.c }); E.d.runs.sort(function (a, b) { return E.e.pts(b) - E.e.pts(a); }); E.d.runs = E.d.runs.slice(0, 5);
+    save();
+    lastRun = out;
+    return out;
+  }
+
+  /* ---------- effects: themes, frames, tap effects, celebrations ---------- */
+  var fxc = null, fxx = null, parts = [], fxOn = false, frameEl = null;
+  function mainCanvas() {
+    if (C.canvas) return C.canvas;
+    var g = document.getElementById('game'); if (g && g.tagName === 'CANVAS') return g;
+    var best = null, ba = 0; Array.prototype.forEach.call(document.querySelectorAll('canvas'), function (c) { var r = c.getBoundingClientRect(), a = r.width*r.height; if (a > ba) { ba = a; best = c; } });
+    return best;
+  }
+  function applyLooks() {
+    try { applyLooks2(); } catch (e) {}
+  }
+  function applyLooks2() {
+    var cv = mainCanvas(); if (!cv || !cv.parentNode || !cv.style) return;
+    var th = lookDef(D.lk.eq.theme); cv.style.filter = th && th.f ? th.f : '';
+    if (!frameEl) { frameEl = document.createElement('div'); frameEl.id = 'ipc-frame'; frameEl.setAttribute('aria-hidden', 'true'); }
+    var fr = lookDef(D.lk.eq.frame);
+    frameEl.style.cssText = 'position:fixed;inset:0;pointer-events:none;' + (fr && fr.css ? fr.css : 'display:none');
+    if (frameEl.parentNode !== cv.parentNode) cv.parentNode.insertBefore(frameEl, cv.nextSibling);
+    fxSetup();
+  }
+  function fxSetup() {
+    if (fxc) return;
+    var cv = mainCanvas(); if (!cv || !cv.parentNode) return;
+    fxc = document.createElement('canvas'); fxc.id = 'ipc-fx'; fxc.setAttribute('aria-hidden', 'true');
+    fxc.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none';
+    cv.parentNode.insertBefore(fxc, (frameEl && frameEl.parentNode === cv.parentNode ? frameEl : cv).nextSibling);
+    fxx = fxc.getContext('2d');
+    var size = function () { var dpr = Math.min(2, window.devicePixelRatio || 1); fxc.width = Math.round(innerWidth*dpr); fxc.height = Math.round(innerHeight*dpr); fxx.setTransform(dpr, 0, 0, dpr, 0, 0); };
+    size(); window.addEventListener('resize', size);
+    window.addEventListener('pointerdown', function (e) { if (D && D.lk.eq.tap !== 'tp:none') tapFx(D.lk.eq.tap, e.clientX, e.clientY); }, { capture: true, passive: true });
+  }
+  function P(o) { parts.push(Object.assign({ t: 0, life: 0.6, vx: 0, vy: 0, g: 0, sz: 3, kind: 'dot', col: '#fff' }, o)); if (!fxOn) { fxOn = true; requestAnimationFrame(fxLoop); } }
+  function burst(x, y, n, cols, spd, life, kind, g) { for (var i = 0; i < n; i++) { var a = Math.random()*Math.PI*2, s = spd*(0.35 + Math.random()*0.65); P({ x: x, y: y, vx: Math.cos(a)*s, vy: Math.sin(a)*s, life: life*(0.7 + Math.random()*0.5), col: cols[i % cols.length], kind: kind, g: g || 0, sz: 2 + Math.random()*3 }); } }
+  function tapFx(id, x, y) {
+    if (parts.length > 400) return;
+    if (id === 'tp:spark') burst(x, y, 8, ['#fff6a8', '#ffffff'], 140, 0.45, 'star');
+    else if (id === 'tp:ripple') { P({ x: x, y: y, kind: 'ring', sz: 4, grow: 90, life: 0.5, col: 'rgba(255,255,255,.9)' }); P({ x: x, y: y, kind: 'ring', sz: 2, grow: 50, life: 0.4, col: 'rgba(150,230,255,.9)' }); }
+    else if (id === 'tp:hearts') burst(x, y, 5, ['#ff5a8a', '#ff9ac0'], 90, 0.7, 'heart', -60);
+    else if (id === 'tp:stars') burst(x, y, 10, ['#ffd23f', '#ffffff', '#7ac8ff'], 200, 0.5, 'star');
+    else if (id === 'tp:ink') burst(x, y, 12, ['#3b2a9e', '#6a4cff', '#1b1240'], 160, 0.55, 'dot', 260);
+    else if (id === 'tp:fire') burst(x, y, 16, ['#ff5a5a', '#ffd23f', '#5ad66a', '#4aa8ff', '#ff4fa3'], 220, 0.6, 'dot', 120);
+    else if (id === 'tp:bolt') P({ x: x, y: y, kind: 'bolt', life: 0.25, col: '#cfe9ff', sz: 60 });
+    else if (id === 'tp:coins') burst(x, y, 6, ['#ffd23f', '#ffe98a'], 150, 0.7, 'coin', 420);
+    else if (id === 'tp:gem') burst(x, y, 9, ['#4af2ff', '#ff4fd8', '#7dff8a', '#ffffff'], 180, 0.55, 'gem', 160);
+  }
+  function celebrate(kind) {
+    if (!fxx) fxSetup(); if (!fxx) return;
+    var id = D.lk.eq.cele, W = innerWidth, H = innerHeight, n = reduce ? 0.3 : 1, i;
+    var big = kind === 'rank' ? 1.4 : 1;
+    if (id === 'ce:fireworks' || id === 'ce:lasers') {
+      for (i = 0; i < 5*big; i++) (function (j) { setTimeout(function () { burst(W*(0.15 + Math.random()*0.7), H*(0.15 + Math.random()*0.35), Math.round(40*n), ['#ff5a5a', '#ffd23f', '#5ad66a', '#4aa8ff', '#ff4fa3', '#ffffff'], 320, 1.1, id === 'ce:lasers' ? 'line' : 'dot', 140); }, j*260); })(i);
+    } else if (id === 'ce:stars' || id === 'ce:gold') {
+      var cols = id === 'ce:gold' ? ['#ffd23f', '#fff1a0', '#e0a400'] : ['#ffffff', '#ffd23f', '#7ac8ff'];
+      for (i = 0; i < 90*n*big; i++) P({ x: Math.random()*W, y: -20 - Math.random()*H*0.6, vx: (Math.random() - 0.5)*40, vy: 120 + Math.random()*160, life: 2.4, col: cols[i % 3], kind: id === 'ce:gold' ? 'coin' : 'star', sz: 3 + Math.random()*4 });
+    } else if (id === 'ce:chest' || kind === 'chest') {
+      for (i = 0; i < 100*n*big; i++) P({ x: W/2, y: H*0.45, vx: (Math.random() - 0.5)*600, vy: -150 - Math.random()*550, g: 650, life: 2, col: ['#ffd23f', '#fff1a0', '#4af2ff', '#ff4fd8'][i % 4], kind: i % 3 ? 'coin' : 'gem', sz: 3 + Math.random()*3 });
+    } else if (id === 'ce:ink') {
+      for (i = 0; i < 4*big; i++) burst(W*(0.2 + 0.2*i), H*0.3, Math.round(30*n), ['#3b2a9e', '#6a4cff', '#ff4fa3', '#ffd23f'], 380, 1.2, 'dot', 300);
+    } else {
+      for (i = 0; i < 120*n*big; i++) P({ x: W/2 + (Math.random() - 0.5)*W*0.3, y: H*0.35, vx: (Math.random() - 0.5)*700, vy: -200 - Math.random()*500, g: 700, life: 2, col: ['#ff5a5a', '#ffd23f', '#5ad66a', '#4aa8ff', '#ff4fa3', '#b48cff'][i % 6], kind: 'rect', sz: 3 + Math.random()*4, rot: Math.random()*6 });
+    }
+    K.beep(523, 0.12); setTimeout(function () { K.beep(659, 0.12); }, 110); setTimeout(function () { K.beep(784, 0.12); }, 220); setTimeout(function () { K.beep(1047, 0.25); }, 330);
+  }
+  var lastF = 0;
+  function fxLoop(t) {
+    var dt = Math.min(0.05, (t - lastF)/1000 || 0.016); lastF = t;
+    var W = innerWidth, H = innerHeight; fxx.clearRect(0, 0, W, H);
+    parts = parts.filter(function (p) { return (p.t += dt) < p.life; });
+    parts.forEach(function (p) {
+      p.vy += p.g*dt; p.x += p.vx*dt; p.y += p.vy*dt; var a = 1 - p.t/p.life;
+      fxx.globalAlpha = Math.max(0, a); fxx.fillStyle = p.col; fxx.strokeStyle = p.col;
+      if (p.kind === 'star') { var s = p.sz*1.2; fxx.fillRect(p.x - s, p.y - 1, 2*s, 2); fxx.fillRect(p.x - 1, p.y - s, 2, 2*s); }
+      else if (p.kind === 'ring') { fxx.lineWidth = 3*a; fxx.beginPath(); fxx.arc(p.x, p.y, p.sz + (p.grow || 40)*p.t/p.life, 0, 7); fxx.stroke(); }
+      else if (p.kind === 'heart') { var h = p.sz*1.3; fxx.beginPath(); fxx.moveTo(p.x, p.y + h); fxx.bezierCurveTo(p.x - 2*h, p.y - 0.5*h, p.x - 0.8*h, p.y - 1.8*h, p.x, p.y - 0.6*h); fxx.bezierCurveTo(p.x + 0.8*h, p.y - 1.8*h, p.x + 2*h, p.y - 0.5*h, p.x, p.y + h); fxx.fill(); }
+      else if (p.kind === 'coin') { fxx.beginPath(); fxx.ellipse(p.x, p.y, p.sz*1.6*Math.abs(Math.cos(p.t*8)) + 0.8, p.sz*1.6, 0, 0, 7); fxx.fill(); }
+      else if (p.kind === 'gem') { var q = p.sz*1.3; fxx.beginPath(); fxx.moveTo(p.x, p.y - q); fxx.lineTo(p.x + q*0.8, p.y); fxx.lineTo(p.x, p.y + q); fxx.lineTo(p.x - q*0.8, p.y); fxx.closePath(); fxx.fill(); }
+      else if (p.kind === 'rect') { fxx.save(); fxx.translate(p.x, p.y); fxx.rotate((p.rot || 0) + p.t*8); fxx.fillRect(-p.sz, -p.sz*0.5, p.sz*2, p.sz); fxx.restore(); }
+      else if (p.kind === 'line') { fxx.lineWidth = 2; fxx.beginPath(); fxx.moveTo(p.x, p.y); fxx.lineTo(p.x - p.vx*0.06, p.y - p.vy*0.06); fxx.stroke(); }
+      else if (p.kind === 'bolt') { fxx.lineWidth = 3; fxx.shadowColor = '#8fd0ff'; fxx.shadowBlur = 12; fxx.beginPath(); var y = p.y - p.sz, x = p.x; fxx.moveTo(x, y); for (var i = 0; i < 6; i++) { x = p.x + (Math.random() - 0.5)*24; y += p.sz/6; fxx.lineTo(x, y); } fxx.stroke(); fxx.shadowBlur = 0; }
+      else { fxx.beginPath(); fxx.arc(p.x, p.y, p.sz, 0, 7); fxx.fill(); }
+    });
+    fxx.globalAlpha = 1;
+    if (parts.length) requestAnimationFrame(fxLoop); else { fxOn = false; fxx.clearRect(0, 0, W, H); }
+  }
+
+  /* ---------- look ---------- */
+  var css = '' +
+    '@keyframes ipcPulse{0%,100%{opacity:.75}50%{opacity:1}}@keyframes ipcHue{to{filter:hue-rotate(360deg)}}' +
+    '@keyframes ipcPop{0%{transform:scale(.6);opacity:0}60%{transform:scale(1.08);opacity:1}100%{transform:scale(1)}}' +
+    '.ipc-card{width:100%;background:rgba(0,0,0,.28);border:2px solid rgba(255,255,255,.14);border-radius:18px;padding:9px 10px;display:flex;flex-direction:column;gap:7px;text-align:left}' +
+    '.ipc-top{display:flex;align-items:center;gap:9px}' +
+    '.ipc-badge{width:40px;height:40px;flex:none;border-radius:12px;display:flex;align-items:center;justify-content:center;font:800 11px var(--body,system-ui);color:#1b1736;box-shadow:inset 0 -3px 0 rgba(0,0,0,.25)}' +
+    '.ipc-who{flex:1;min-width:0}.ipc-rn{font:800 15px var(--body,system-ui)}.ipc-ti{font:700 11px var(--body,system-ui);opacity:.8;text-transform:uppercase;letter-spacing:.06em}' +
+    '.ipc-sbar{display:flex;align-items:center;gap:6px;font:800 11px var(--body,system-ui)}.ipc-sbar .ip-bar{flex:1;height:8px}' +
+    '.ipc-chips{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}' +
+    '.ipc-chip{all:unset;box-sizing:border-box;cursor:pointer;position:relative;text-align:center;padding:7px 2px;border-radius:12px;background:rgba(255,255,255,.1);font:800 12px var(--body,system-ui);min-height:36px;display:flex;align-items:center;justify-content:center;gap:4px}' +
+    '.ipc-chip .ip-dot{top:-3px;right:-3px}' +
+    '.ipc-tabs{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px;padding-bottom:2px;scrollbar-width:none}.ipc-tabs .ip-tab{flex:none;padding:10px 12px}' +
+    '.ipc-tier{display:grid;grid-template-columns:34px 1fr 1fr;gap:6px;align-items:stretch}' +
+    '.ipc-tn{display:flex;align-items:center;justify-content:center;border-radius:10px;background:rgba(255,255,255,.08);font:800 13px var(--body,system-ui)}.ipc-tn.on{background:#34d399;color:#1b1736}' +
+    '.ipc-rw{border-radius:12px;background:rgba(255,255,255,.06);border:2px solid rgba(255,255,255,.08);padding:6px 7px;display:flex;flex-direction:column;gap:5px;font:700 11px/1.25 var(--body,system-ui);min-height:56px;justify-content:space-between}' +
+    '.ipc-rw.pr{background:rgba(255,210,63,.1);border-color:rgba(255,210,63,.3)}.ipc-rw.big{border-color:#ff4fa3}' +
+    '.ipc-rw .ip-btn{min-width:0;min-height:30px;padding:3px 8px;font-size:12px;box-shadow:0 2px 0 #b88d0a}.ipc-rw.done{opacity:.55}' +
+    '.ipc-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}' +
+    '.ipc-look{all:unset;box-sizing:border-box;cursor:pointer;border-radius:14px;background:rgba(255,255,255,.07);border:2px solid rgba(255,255,255,.12);padding:7px 4px;display:flex;flex-direction:column;align-items:center;gap:4px;font:800 11px/1.2 var(--body,system-ui);text-align:center;min-height:96px;justify-content:space-between}' +
+    '.ipc-look[aria-pressed=true]{border-color:#34d399;background:rgba(52,211,153,.18)}.ipc-look.lk{opacity:.6}' +
+    '.ipc-sw{width:54px;height:40px;border-radius:10px;background:linear-gradient(135deg,#ff4f8b,#ffd23f 45%,#34d399 70%,#4aa8ff);position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;font:800 18px var(--body,system-ui)}' +
+    '.ipc-pr{font:800 11px var(--body,system-ui);display:flex;align-items:center;gap:3px;color:#ffd23f}.ipc-pr.x{color:#c9b8ff;font-size:10px}' +
+    '.ipc-rk{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:14px;background:rgba(255,255,255,.06);border:2px solid rgba(255,255,255,.08)}.ipc-rk.on{border-color:#ffd23f;background:rgba(255,210,63,.12)}.ipc-rk.lk{opacity:.55}' +
+    '.ipc-top10{display:grid;grid-template-columns:28px 1fr auto;gap:4px 8px;font:700 13px var(--body,system-ui);background:rgba(255,255,255,.05);padding:8px 10px;border-radius:12px}' +
+    '.ipc-hero{border-radius:16px;padding:12px;background:linear-gradient(135deg,rgba(255,79,163,.28),rgba(74,168,255,.22));border:2px solid rgba(255,255,255,.18);margin-bottom:8px}' +
+    '.ipc-hero b{font:700 22px/1.05 var(--display,var(--body,system-ui));display:block;margin-bottom:3px}' +
+    '.ipc-time{display:inline-block;font:800 11px var(--body,system-ui);background:rgba(0,0,0,.3);padding:3px 8px;border-radius:999px;margin-top:6px}' +
+    '.ipc-new{animation:ipcPop .5s ease-out both;margin-top:8px;padding:9px 10px;border-radius:12px;font:800 14px/1.3 var(--body,system-ui);text-align:center}' +
+    '.ipc-res .ipc-sbar{margin-top:6px}';
+  var cssDone = false;
+  function addCss() { K.addCss(); if (cssDone) return; cssDone = true; var s = document.createElement('style'); s.id = 'ink-climb-css'; s.textContent = css; (document.head || document.documentElement).appendChild(s); }
+  function E(tag, cls, html) { return K.el(tag, cls, html); }
+  function esc(s) { return K.esc(s); }
+  function badge(i, size) { var b = E('div', 'ipc-badge'); b.style.background = rankCol(i); if (size) { b.style.width = b.style.height = size + 'px'; } b.innerHTML = K.icon(i >= 7 ? 'star' : 'shield', 'rgba(27,23,54,.75)', size ? size*0.55 : 22); return b; }
+  function titleText() { var t = lookDef(D.lk.eq.title); return t && t.id !== 'ti:none' ? t.n : ''; }
+
+  /* ---------- the menu card ---------- */
+  function card(parent) {
+    var box = K.guard(E('div', 'ipc-card'));
+    function render() {
+      if (!box.isConnected && box._was) return;
+      box._was = true;
+      box.innerHTML = '';
+      var ri = rankInfo(), S = seasonData(), tier = tierOf(S.xp);
+      var top = E('div', 'ipc-top'); top.appendChild(badge(ri.idx));
+      var who = E('div', 'ipc-who');
+      who.innerHTML = '<div class="ipc-rn" style="color:' + ri.col + '">' + esc(ri.known ? ri.name : 'Unranked') + (vipOn() ? ' <span class="ip-tag" style="background:#b48cff">VIP</span>' : '') + '</div>' +
+        '<div class="ipc-ti">' + esc(titleText() || (ri.known && isFinite(ri.nextScore) ? 'Next: ' + ri.next + ' at ' + K.fmt(ri.nextScore) : 'Play a few runs to get ranked')) + '</div>';
+      top.appendChild(who); box.appendChild(top);
+      var frac = tier >= TIERS ? 1 : (S.xp % TIER_XP)/TIER_XP;
+      box.appendChild(E('div', 'ipc-sbar', '<span>' + esc(SEASON_NAMES[seasonIdx() % SEASON_NAMES.length]) + ' &middot; Tier ' + tier + '</span><div class="ip-bar"><i style="width:' + Math.round(frac*100) + '%"></i></div><span style="opacity:.75">' + left(seasonEnd()) + '</span>'));
+      var chips = E('div', 'ipc-chips');
+      var dots = { pass: passReady(), miss: missionsReady(), event: eventReady(), ranks: rankReady(), chest: chestReady() };
+      [['pass', 'star', '#ffd23f', 'Pass'], ['miss', 'cal', '#34d399', 'Missions'], ['event', 'gift', '#ff4fa3', 'Event'], ['ranks', 'shield', ri.col, 'Ranks'], ['chest', 'gift', '#ffb03a', 'Chests' + (D.keys ? ' ' + D.keys : '')], ['locker', 'bag', '#7ac8ff', 'Locker'], ['shop', 'coin', '#ffd23f', 'Deals']].forEach(function (c) {
+        var b = E('button', 'ipc-chip', K.icon(c[1], c[2], 16) + esc(c[3])); b.type = 'button';
+        if (dots[c[0]]) b.appendChild(E('span', 'ip-dot'));
+        b.addEventListener('click', function (e) { e.stopPropagation(); open(c[0]); });
+        chips.appendChild(b);
+      });
+      box.appendChild(chips);
+    }
+    render();
+    IP.onChange(function () { if (box.isConnected) render(); });
+    parent.appendChild(box);
+    return box;
+  }
+  function passReady() { var S = seasonData(), t = tierOf(S.xp), n = 0; for (var i = 1; i <= t; i++) { if (S.free.indexOf(i) < 0) n++; if (hasPremium() && S.prem.indexOf(i) < 0) n++; } return n; }
+  function rankReady() { var r = rankFor(D.best), n = 0; for (var i = 1; i <= Math.min(r, 9); i++) if (D.rank.got.indexOf(i) < 0) n++; return n; }
+  function chestReady() { return (D.keys || 0) >= 1 ? 1 : 0; }
+  function anyReady() { return passReady() + missionsReady() + eventReady() + rankReady() + chestReady(); }
+
+  /* ---------- the Climb sheet ---------- */
+  var tab = 'pass';
+  function open(which) {
+    if (which) tab = which;
+    addCss();
+    var sh = K.overlay(false, function () { K.changed(); });
+    var titles = { pass: 'Season Pass', miss: 'Missions', event: 'Event', ranks: 'Ranks', chest: 'Chests', locker: 'Locker', shop: 'Deals' };
+    K.head(sh, titles[tab] || 'Climb');
+    var tabs = E('div', 'ipc-tabs');
+    [['pass', 'Pass'], ['miss', 'Missions'], ['event', 'Event'], ['ranks', 'Ranks'], ['chest', 'Chests'], ['locker', 'Locker'], ['shop', 'Deals']].forEach(function (t) {
+      var b = E('button', 'ip-tab', esc(t[1])); b.type = 'button'; b.setAttribute('aria-pressed', String(tab === t[0]));
+      var n = { pass: passReady(), miss: missionsReady(), event: eventReady(), ranks: rankReady(), chest: chestReady() }[t[0]]; if (n) b.appendChild(E('span', 'ip-dot'));
+      b.addEventListener('click', function (e) { e.stopPropagation(); tab = t[0]; open(); });
+      tabs.appendChild(b);
+    });
+    sh.appendChild(tabs);
+    var body = E('div', 'ip-list'); sh.appendChild(body);
+    ({ pass: passTab, miss: missTab, event: eventTab, ranks: ranksTab, chest: chestTab, locker: lockerTab, shop: shopTab })[tab](body);
+    K.beep(620, 0.06);
+  }
+  function note(body, html) { var n = E('div', 'ip-note', html); n.style.margin = '0 2px 6px'; body.appendChild(n); return n; }
+  function sec(body, t) { body.appendChild(E('div', 'ip-sec', esc(t))); }
+  function priceBtn(id, usd, after) {
+    return K.button('ip-p', esc(K.priceOf(id, usd)) + (K.testMode() ? ' <span class="ip-tag" style="margin:0">TEST</span>' : ''), function () { K.buy(id).then(function (ok) { if (ok) { K.toast('Thank you!'); after && after(); } }); });
+  }
+  // Where a product can really be bought here: Google Play in the app (or test mode), or the InkSpark shop on the web.
+  var LETTER = { season_pass: 'P', season_pass_plus: 'Q', weekly_deal: 'W' };
+  function canSell(id) { return (K.extraSells() && (K.purchasable(id) || K.testMode())) || !!(LETTER[id] && K.webUrl(LETTER[id])); }
+  function buyBtn(id, usd, after) {
+    if (K.extraSells() && (K.purchasable(id) || K.testMode())) return priceBtn(id, usd, after);
+    var L = LETTER[id], url = L && K.webUrl(L);
+    if (url) return K.button('ip-p', esc(K.webPrice(L)), function () { var win = window.open(url, '_blank', 'noopener'); if (!win) window.location.href = url; K.toast('Your code comes in the order email. Enter it in Deals > Enter code.'); });
+    return null;
+  }
+
+  function passTab(body) {
+    var S = seasonData(), t = tierOf(S.xp), prem = hasPremium();
+    var hero = E('div', 'ipc-hero', '<b>' + esc(seasonName()) + '</b>Tier ' + t + ' of ' + TIERS + ' &middot; ' + K.fmt(S.xp % TIER_XP) + '/' + TIER_XP + ' XP to the next tier' +
+      '<div class="ip-bar" style="margin-top:7px"><i style="width:' + Math.round((t >= TIERS ? 1 : (S.xp % TIER_XP)/TIER_XP)*100) + '%"></i></div><span class="ipc-time">Season ends in ' + left(seasonEnd()) + '</span>');
+    body.appendChild(hero);
+    note(body, 'Earn season XP from every run and from missions. Free rewards are for everyone' + (prem ? '. Your Premium track is on.' : '; the Premium track adds more coins, boosters and exclusive looks.'));
+    if (!prem) {
+      if (canSell('season_pass')) {
+        var x = E('div', 'ip-row'); x.appendChild(E('div', 'ip-ib', K.icon('star', '#ffd23f', 26)));
+        x.appendChild(E('div', 'ip-txt', '<div class="ip-name">Premium Pass</div><div class="ip-desc">Unlocks the Premium track for this season, including rewards for tiers you already reached.</div>'));
+        x.appendChild(buyBtn('season_pass', '$4.99', function () { open('pass'); })); body.appendChild(x);
+        var y = E('div', 'ip-row'); y.appendChild(E('div', 'ip-ib', K.icon('bolt', '#ff4fa3', 26)));
+        y.appendChild(E('div', 'ip-txt', '<div class="ip-name">Premium Pass + 10 tiers</div><div class="ip-desc">Premium track plus 10 tiers right away.</div>'));
+        var yb = buyBtn('season_pass_plus', '$9.99', function () { open('pass'); }); if (yb) { y.appendChild(yb); body.appendChild(y); }
+      } else if (K.mode === 'web' || K.mode === 'app') note(body, 'The Premium Pass is coming soon.');
+      if (K.webUrl('P')) note(body, 'Bought the pass in the InkSpark shop? Enter the code from your order email in Deals.');
+    }
+    if (K.vidOk() && K.vidLeft('season') > 0 && !D.boostNext) {
+      var v = E('div', 'ip-row'); v.appendChild(E('div', 'ip-ib', K.icon('bolt', '#34d399', 26)));
+      v.appendChild(E('div', 'ip-txt', '<div class="ip-name">+50% season XP next run</div><div class="ip-desc">' + K.vidLeft('season') + ' left today</div>'));
+      v.appendChild(K.button('ip-g', K.vidWord(), function () { K.watch('season', 'season').then(function (ok) { if (ok) { D.boostNext = true; save(); K.toast('Season XP boost on for your next run!'); } open('pass'); }); }));
+      body.appendChild(v);
+    } else if (D.boostNext) note(body, 'Season XP boost is on for your next run.');
+    var claimAll = passReady();
+    if (claimAll) body.appendChild(K.button('ip-wide ip-g', 'Claim all (' + claimAll + ')', function () {
+      var got = []; for (var i = 1; i <= t; i++) { if (S.free.indexOf(i) < 0) { S.free.push(i); got.push(pay(tierReward(i, false))); } if (prem && S.prem.indexOf(i) < 0) { S.prem.push(i); got.push(pay(tierReward(i, true))); } }
+      save(); K.beep(990, 0.15); K.toast('Claimed ' + got.length + ' rewards!'); open('pass');
+    }));
+    sec(body, 'Free  /  Premium');
+    for (var i = 1; i <= TIERS; i++) (function (n) {
+      var row = E('div', 'ipc-tier');
+      row.appendChild(E('div', 'ipc-tn' + (n <= t ? ' on' : ''), String(n)));
+      [false, true].forEach(function (pm) {
+        var r = tierReward(n, pm), list = pm ? S.prem : S.free, got = list.indexOf(n) >= 0;
+        var cell = E('div', 'ipc-rw' + (pm ? ' pr' : '') + (n % 5 === 0 ? ' big' : '') + (got ? ' done' : ''), '<span>' + esc(rewardText(r)) + '</span>');
+        if (got) cell.appendChild(E('span', 'ipc-pr', K.icon('star', '#34d399', 12) + 'Claimed'));
+        else if (n > t) cell.appendChild(E('span', 'ipc-pr x', K.icon('lock', '#c9b8ff', 11) + 'Tier ' + n));
+        else if (pm && !prem) cell.appendChild(E('span', 'ipc-pr x', K.icon('lock', '#c9b8ff', 11) + 'Premium'));
+        else cell.appendChild(K.button('', 'Claim', function () { list.push(n); var w = pay(r); K.beep(880, 0.1); K.toast(w); open('pass'); }));
+        row.appendChild(cell);
+      });
+      body.appendChild(row);
+    })(i);
+  }
+
+  function missTab(body) {
+    var M = missions();
+    sec(body, 'Today  (new in ' + left(dayNum() + 1) + ')');
+    note(body, 'Finish all 3 daily missions for a key.');
+    M.daily.forEach(function (m, i) { body.appendChild(missRow(m, false, i)); });
+    if (!D.ms.rr && K.vidOk() && K.vidLeft('reroll') > 0) body.appendChild(K.button('ip-wide ip-q', 'Watch a video for a new mission', function () {
+      K.watch('reroll', 'reroll').then(function (ok) {
+        if (ok) { var idx = -1; M.daily.forEach(function (m, i) { if (!m.done && idx < 0) idx = i; }); if (idx < 0) idx = 0;
+          var types = ['score1', 'time1', 'coins', 'runs', 'scoreSum'].filter(function (t) { return !M.daily.some(function (m) { return m.t === t; }); });
+          M.daily[idx] = makeMission(types[Math.floor(Math.random()*types.length)], M.daily[idx].s, false); D.ms.rr = true; save(); K.toast('New mission!'); }
+        open('miss');
+      });
+    }));
+    sec(body, 'This week  (ends in ' + left(weekEnd()) + ')');
+    M.weekly.forEach(function (m) { body.appendChild(missRow(m, true)); });
+  }
+  function missRow(m, weekly) {
+    var pr = missionPrize(m, weekly), x = E('div', 'ip-row' + (m.got ? ' ip-off' : ''));
+    x.appendChild(E('div', 'ip-ib', K.icon(weekly ? 'gift' : 'cal', weekly ? '#ff4fa3' : '#34d399', 24)));
+    var t = E('div', 'ip-txt', '<div class="ip-name">' + esc(missionText(m)) + '</div><div class="ip-desc">' + esc(rewardText(pr)) + '</div>');
+    t.appendChild(E('div', 'ip-bar', '<i style="width:' + Math.round(Math.min(1, m.v/m.g)*100) + '%"></i>')).style.marginTop = '6px';
+    x.appendChild(t);
+    if (m.got) x.appendChild(E('div', 'ip-btn ip-q', 'Done'));
+    else if (m.done) x.appendChild(K.button('ip-g', 'Claim', function () {
+      m.got = true; var w = pay(pr); K.beep(990, 0.12); K.toast(w);
+      if (!weekly && D.ms.list.every(function (q) { return q.got; }) && D.keyMs !== D.ms.d) { D.keyMs = D.ms.d; setTimeout(function () { giveKeys(1, 'all daily missions done'); }, 1300); }
+      open('miss');
+    }));
+    else x.appendChild(E('div', 'ip-cnt', K.fmt(m.v) + '/' + K.fmt(m.g)));
+    return x;
+  }
+
+  function eventTab(body) {
+    var E2 = eventData(), ev = E2.e, d = E2.d;
+    body.appendChild(E('div', 'ipc-hero', '<b>' + esc(ev.n) + '</b>' + esc(ev.d) + '<br>Your points: <span style="font-size:18px">' + K.fmt(d.pts) + '</span><span class="ipc-time" style="margin-left:6px">Ends in ' + left(weekEnd()) + '</span>'));
+    sec(body, 'Milestones');
+    EV_STEPS.forEach(function (s, i) {
+      var goal = s*d.unit, r = EV_PRIZE[i], items = r.big ? { c: r.c, it: [E2.look, ev.prize] } : r, got = d.got.indexOf(i) >= 0;
+      var x = E('div', 'ip-row' + (got ? ' ip-off' : ''));
+      x.appendChild(E('div', 'ip-ib', K.icon(r.big ? 'gift' : 'star', r.big ? '#ff4fa3' : '#ffd23f', 24)));
+      var t = E('div', 'ip-txt', '<div class="ip-name">' + K.fmt(goal) + ' points</div><div class="ip-desc">' + esc(rewardText(items)) + (i === 2 ? ' + 1 key' : '') + (r.big ? ' (event exclusive)' : '') + '</div>');
+      t.appendChild(E('div', 'ip-bar', '<i style="width:' + Math.round(Math.min(1, d.pts/goal)*100) + '%"></i>')).style.marginTop = '6px';
+      x.appendChild(t);
+      if (got) x.appendChild(E('div', 'ip-btn ip-q', 'Done'));
+      else if (d.pts >= goal) x.appendChild(K.button('ip-g', 'Claim', function () { d.got.push(i); var w = pay(items); K.beep(990, 0.12); K.toast(w); if (i === 2) setTimeout(function () { giveKeys(1, 'event milestone'); }, 1300); if (r.big) celebrate('rank'); open('event'); }));
+      else x.appendChild(E('div', 'ip-btn ip-q', icon14('lock') + K.fmt(goal - d.pts)));
+      body.appendChild(x);
+    });
+    sec(body, 'Your top runs this week');
+    body.appendChild(topList(d.runs, function (r) { return K.fmt(ev.pts(r)) + ' pts'; }));
+    note(body, 'Online leaderboards with other players are coming in a later update.');
+  }
+  function icon14(n) { return K.icon(n, '#fff', 13); }
+  function topList(runs, val) {
+    var g = E('div', 'ipc-top10');
+    if (!runs.length) { g.style.display = 'block'; g.textContent = 'No runs yet. Play to set your first score!'; return g; }
+    runs.forEach(function (r, i) { g.innerHTML += '<span style="opacity:.7">#' + (i + 1) + '</span><span>' + (r.t != null ? Math.round(r.t) + 's' : '') + (r.d != null ? ' &middot; ' + dayDate(r.d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '') + '</span><b>' + esc(val(r)) + '</b>'; });
+    return g;
+  }
+
+  function ranksTab(body) {
+    var ri = rankInfo();
+    if (!ri.known) { note(body, 'Play 3 runs to get your first rank.'); return; }
+    var hero = E('div', 'ipc-hero', '<b style="color:' + ri.col + '">' + esc(ri.name) + '</b>Best score ' + K.fmt(D.best) +
+      (isFinite(ri.nextScore) ? '<br>' + K.fmt(ri.nextScore - D.best) + ' more to reach ' + esc(ri.next) : '') +
+      '<div class="ip-bar" style="margin-top:7px"><i style="width:' + Math.round(ri.frac*100) + '%"></i></div>');
+    body.appendChild(hero);
+    if (K.vidOk() && K.vidLeft('rank') > 0 && rankReady()) note(body, 'Tip: after claiming a rank reward you can watch a video to double its coins.');
+    for (var i = 1; i <= 9; i++) (function (n) {
+      var g = RANK_GIFT[n], reached = ri.idx >= n, got = D.rank.got.indexOf(n) >= 0;
+      var x = E('div', 'ipc-rk' + (ri.idx === n ? ' on' : '') + (!reached ? ' lk' : ''));
+      x.appendChild(badge(n, 34));
+      x.appendChild(E('div', 'ip-txt', '<div class="ip-name" style="color:' + rankCol(n) + '">' + esc(rankName(n)) + '</div><div class="ip-desc">Score ' + K.fmt(rankScore(n)) + ' &middot; ' + esc(rewardText(g)) + ' + 2 keys</div>'));
+      if (got) x.appendChild(E('div', 'ip-btn ip-q', 'Done'));
+      else if (reached) x.appendChild(K.button('ip-g', 'Claim', function () {
+        D.rank.got.push(n); var w = pay(g); celebrate('rank'); K.toast(rankName(n) + ': ' + w); giveKeys(2);
+        if (K.vidOk() && K.vidLeft('rank') > 0) { setTimeout(function () { open('ranks'); offerDouble(g.c); }, 50); return; }
+        open('ranks');
+      }));
+      else x.appendChild(E('div', 'ip-btn ip-q', icon14('lock') + K.fmt(rankScore(n))));
+      body.appendChild(x);
+    })(i);
+    note(body, 'Past Ink Immortal the climb keeps going: Immortal II, III and beyond, each worth ' + K.fmt(K.k(1000)) + ' ' + esc(K.cfg().currency.name.toLowerCase()) + '.');
+    sec(body, 'Your all-time best runs');
+    body.appendChild(topList(D.top, function (r) { return K.fmt(r.s); }));
+  }
+  function offerDouble(c) {
+    var sh = K.overlay(true, function () { K.changed(); });
+    sh.appendChild(E('div', 'ip-big', 'Double it?'));
+    note(sh, 'Watch a video to get another ' + K.fmt(K.k(c)) + ' ' + esc(K.cfg().currency.name.toLowerCase()) + '.');
+    var st = E('div', 'ip-stack'); sh.appendChild(st);
+    st.appendChild(K.button('ip-wide ip-g', K.vidWord() === 'Free' ? 'Double it' : 'Watch a video', function () { K.watch('rank', 'rank').then(function (ok) { if (ok) { K.addCoins(K.k(c)); K.changed(); K.toast('+' + K.fmt(K.k(c)) + '!'); } open('ranks'); }); }));
+    st.appendChild(K.button('ip-wide ip-q', 'No thanks', function () { open('ranks'); }));
+  }
+
+  function chestTab(body) {
+    body.appendChild(E('div', 'ipc-hero', '<b>' + K.icon('lock', '#ffd23f', 18) + ' ' + (D.keys || 0) + ' key' + ((D.keys || 0) === 1 ? '' : 's') + '</b>Open chests with keys. Keys can\'t be bought: you earn them by playing.'));
+    CHESTS.forEach(function (ch) {
+      var x = E('div', 'ip-row'); x.appendChild(E('div', 'ip-ib', K.icon('gift', ch.col, 28)));
+      x.appendChild(E('div', 'ip-txt', '<div class="ip-name">' + esc(ch.n) + '</div><div class="ip-desc">' + ch.odds.map(function (o) { return esc(o[2]) + ' ' + o[1] + '%'; }).join(' &middot; ') + '</div>'));
+      var b = K.button((D.keys || 0) >= ch.keys ? 'ip-g' : 'ip-q', ch.keys + ' key' + (ch.keys > 1 ? 's' : ''), function () {
+        var r = openChest(ch); if (!r) { K.toast('You need ' + (ch.keys - (D.keys || 0)) + ' more key' + (ch.keys - (D.keys || 0) > 1 ? 's' : '') + '.'); K.beep(200, 0.1); return; }
+        K.beep(440, 0.08); setTimeout(function () { K.beep(660, 0.08); }, 120); setTimeout(function () { K.beep(990, 0.18); }, 240);
+        if (r.rare) celebrate('chest'); else if (fxx) burst(innerWidth/2, innerHeight*0.45, 40, [ch.col, '#ffffff'], 300, 0.9, 'star', 200);
+        K.toast(ch.n + ': ' + r.words); open('chest');
+      });
+      x.appendChild(b); body.appendChild(x);
+    });
+    sec(body, 'How to earn keys');
+    var ways = [['Claim your daily login reward', '1 key a day'], ['Finish all 3 daily missions', '1 key a day'], ['Reach a new rank', '2 keys each'], ['Weekly event: 3rd milestone', '1 key a week']];
+    ways.forEach(function (w) { body.appendChild(E('div', 'ip-row', '<div class="ip-txt"><div class="ip-name">' + esc(w[0]) + '</div></div><div class="ip-cnt">' + esc(w[1]) + '</div>')); });
+    if (K.vidOk()) {
+      var v = E('div', 'ip-row'); v.appendChild(E('div', 'ip-txt', '<div class="ip-name">Watch a video</div><div class="ip-desc">1 key a day</div>'));
+      var vb = K.button('ip-g', K.vidWord(), function () { vb.disabled = true; K.watch('key', 'key').then(function (ok) { if (ok) giveKeys(1); open('chest'); }); });
+      if (K.vidLeft('key') <= 0) { vb.disabled = true; vb.textContent = 'Tomorrow'; }
+      v.appendChild(vb); body.appendChild(v);
+    }
+    note(body, 'Chests opened: ' + (D.chests || 0) + '. Anything you already own turns into coins.');
+  }
+
+  var lkKind = 'theme';
+  function lockerTab(body) {
+    var tabs = E('div', 'ip-tabs'); tabs.style.gridTemplateColumns = 'repeat(5,1fr)';
+    KINDS.forEach(function (kd) { var b = E('button', 'ip-tab', esc(kd[1])); b.type = 'button'; b.style.fontSize = '11px'; b.setAttribute('aria-pressed', String(lkKind === kd[0])); b.addEventListener('click', function (e) { e.stopPropagation(); lkKind = kd[0]; open('locker'); }); tabs.appendChild(b); });
+    body.appendChild(tabs);
+    note(body, { theme: 'Changes the colors of the whole game screen.', frame: 'A glowing border around the screen.', tap: 'An effect wherever you tap.', cele: 'Plays when you beat your best or rank up.', title: 'Shows under your rank.' }[lkKind] +
+      (C.looks && Object.keys(C.looks).length ? ' Your character\'s colors, hats and trails are in the game\'s own Customize screen.' : ''));
+    var g = E('div', 'ipc-grid');
+    LOOKS.filter(function (l) { return l.k === lkKind && (l.k !== 'title' || l.id !== 'ti:none' || true); }).forEach(function (l) {
+      var own = owns(l.id), on = D.lk.eq[l.k] === l.id;
+      var b = E('button', 'ipc-look' + (!own ? ' lk' : '')); b.type = 'button'; b.setAttribute('aria-pressed', String(on));
+      var sw = E('div', 'ipc-sw');
+      if (l.k === 'theme') sw.style.filter = l.f || '';
+      else if (l.k === 'frame') { sw.style.background = '#241d4a'; sw.style.cssText += ';' + (l.css || ''); }
+      else { sw.style.background = '#241d4a'; sw.innerHTML = l.k === 'title' ? '<span style="font-size:10px;padding:0 3px">' + esc(l.n) + '</span>' : K.icon(l.k === 'tap' ? 'bolt' : 'star', '#ffd23f', 22); }
+      b.appendChild(sw);
+      b.appendChild(E('span', '', esc(l.n)));
+      var pr = on ? '<span class="ipc-pr" style="color:#34d399">Using</span>' : own ? '<span class="ipc-pr" style="color:#fff">Owned</span>' :
+        l.x ? '<span class="ipc-pr x">' + esc({ season: 'Season Pass', premium: 'Premium Pass', event: 'Weekly event', rank: 'Rank reward', vip: 'VIP', chest: 'Chest find' }[l.x]) + '</span>' :
+          '<span class="ipc-pr">' + K.coinIcon(11) + K.fmt(K.k(l.p)) + '</span>';
+      b.appendChild(E('span', '', pr));
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (own) { D.lk.eq[l.k] = l.id; save(); applyLooks(); if (l.k === 'cele') celebrate('try'); else if (l.k === 'tap') tapFx(l.id, innerWidth/2, innerHeight*0.4); K.beep(700, 0.07); open('locker'); return; }
+        if (l.x) { K.toast(l.n + ' comes from: ' + { season: 'the Season Pass', premium: 'the Premium Pass', event: 'the weekly event', rank: 'climbing the ranks', vip: 'InkSpark VIP', chest: 'chests (opened with earned keys)' }[l.x]); open({ season: 'pass', premium: 'pass', event: 'event', rank: 'ranks', vip: 'shop', chest: 'chest' }[l.x]); return; }
+        var c = K.k(l.p); if (!K.spend(c)) { K.toast('You need ' + K.fmt(c - K.coins()) + ' more.'); K.beep(200, 0.1); return; }
+        D.lk.own.push(l.id); D.lk.eq[l.k] = l.id; save(); applyLooks(); K.changed(); K.beep(880, 0.1); K.toast('Unlocked ' + l.n + '!'); open('locker');
+      });
+      g.appendChild(b);
+    });
+    body.appendChild(g);
+  }
+
+  function shopTab(body) {
+    var dl = D.dl; if (dl.w !== weekIdx()) { dl.w = weekIdx(); dl.got = []; save(); }
+    body.appendChild(E('div', 'ipc-hero', '<b>This week\'s deals</b>New deals every Monday.<span class="ipc-time" style="margin-left:6px">Ends in ' + left(weekEnd()) + '</span>'));
+    deals().forEach(function (d) {
+      var got = dl.got.indexOf(d.id) >= 0, x = E('div', 'ip-row' + (got ? ' ip-off' : ''));
+      var nm = d.look ? lookName(d.look) : K.itemsText(d.items);
+      x.appendChild(E('div', 'ip-ib', K.icon(d.look ? 'bag' : 'gift', d.look ? '#7ac8ff' : '#ff4fa3', 24)));
+      x.appendChild(E('div', 'ip-txt', '<div class="ip-name">' + esc(nm) + '</div><div class="ip-desc"><s style="opacity:.7">' + K.fmt(d.was) + '</s> &rarr; ' + K.fmt(d.price) + ' ' + esc(K.cfg().currency.name.toLowerCase()) + ' &middot; ' + Math.round((1 - d.price/d.was)*100) + '% off</div>'));
+      if (got) x.appendChild(E('div', 'ip-btn ip-q', 'Bought'));
+      else x.appendChild(K.button('', K.coinIcon(14) + K.fmt(d.price), function () {
+        if (!K.spend(d.price)) { K.toast('You need ' + K.fmt(d.price - K.coins()) + ' more.'); return; }
+        dl.got.push(d.id); if (d.look) { grantLook(d.look); } else K.giveItems(d.items);
+        save(); K.changed(); K.beep(880, 0.1); K.toast('Got it: ' + nm); open('shop');
+      }));
+      body.appendChild(x);
+    });
+    if (canSell('weekly_deal')) {
+      sec(body, 'Weekly Value Pack');
+      var fl = featuredLook(), pk = { c: VALUE_PACK.c, b: VALUE_PACK.b, it: owns(fl) ? [] : [fl] };
+      var v = E('div', 'ip-row'); v.appendChild(E('div', 'ip-ib', K.icon('gift', '#ff4fa3', 26)));
+      v.appendChild(E('div', 'ip-txt', '<div class="ip-name">Weekly Value Pack</div><div class="ip-desc">' + esc(rewardText(pk)) + '. Once a week.</div>'));
+      if (dl.got.indexOf('vp') >= 0) v.appendChild(E('div', 'ip-btn ip-q', 'Bought'));
+      else v.appendChild(buyBtn('weekly_deal', '$1.99', function () { open('shop'); }));
+      body.appendChild(v);
+    }
+    sec(body, 'InkSpark VIP');
+    var on = vipOn(), vx = E('div', 'ip-row');
+    vx.appendChild(E('div', 'ip-ib', K.icon('star', '#b48cff', 26)));
+    vx.appendChild(E('div', 'ip-txt', '<div class="ip-name">InkSpark VIP' + (on ? ' <span class="ip-tag" style="background:#34d399">ON</span>' : '') + '</div><div class="ip-desc">' +
+      K.fmt(K.k(VIP.daily)) + ' ' + esc(K.cfg().currency.name.toLowerCase()) + ' and a free booster every day, the Premium Pass track, +25% season XP, and the VIP theme, frame and title.' + (on ? ' Active until ' + new Date(D.vip.until).toLocaleDateString() + '.' : K.extraSells() ? ' $2.99 a month, renews each month until you cancel. Cancel anytime in Google Play under Subscriptions.' : '') + '</div>'));
+    if (on) {
+      if (D.vip.last !== dayNum()) vx.appendChild(K.button('ip-g', 'Claim today', function () { D.vip.last = dayNum(); var b = boosterIds(), it = {}; if (b.length) it[b[dayNum() % b.length]] = 1; var w = pay({ c: VIP.daily, b: it }); K.toast(w); open('shop'); }));
+      else vx.appendChild(E('div', 'ip-btn ip-q', 'Claimed'));
+    } else if (K.extraSells() && (K.purchasable('vip_monthly') || K.testMode())) vx.appendChild(priceBtn('vip_monthly', '$2.99/mo', function () { open('shop'); }));
+    else vx.appendChild(E('div', 'ip-btn ip-q', 'Soon'));
+    body.appendChild(vx);
+    if (K.webUrl('P') || K.webUrl('W')) {
+      var rc = E('div', 'ip-row'); rc.appendChild(E('div', 'ip-ib', K.icon('gift', '#34d399', 24)));
+      rc.appendChild(E('div', 'ip-txt', '<div class="ip-name">Have a code?</div><div class="ip-desc">From your InkSpark Studio order email</div>'));
+      rc.appendChild(K.button('ip-g', 'Enter code', function () { K.redeem(); })); body.appendChild(rc);
+    }
+    if (!K.extraSells() && !K.webUrl('W')) note(body, 'Coin deals work now. The Value Pack, VIP and Premium Pass are coming soon.');
+    else if (K.testMode()) note(body, 'Test mode: purchases marked TEST are simulated and charge nothing.');
+    var more = K.button('ip-wide ip-q', K.icon('coin', '#ffd23f', 16) + ' More ' + esc(K.cfg().currency.name.toLowerCase()) + ' and packs', function () { IP.openStore('coins'); });
+    more.style.marginTop = '8px'; body.appendChild(more);
+  }
+
+  /* ---------- result card add-on ---------- */
+  function resultAddon(parent) {
+    var out = lastRun; if (!out || !parent) return;
+    addCss();
+    var box = parent.querySelector('.ip-res') || parent;
+    var wrap = E('div', 'ipc-res');
+    var ri = rankInfo();
+    if (ri.known) wrap.appendChild(E('div', 'ipc-sbar', '<span style="color:' + ri.col + '">' + esc(ri.name) + '</span><div class="ip-bar"><i style="width:' + Math.round(ri.frac*100) + '%;background:' + ri.col + '"></i></div><span style="color:' + ri.nextCol + '">' + (isFinite(ri.nextScore) ? esc(ri.next) : '') + '</span>'));
+    var S = seasonData();
+    wrap.appendChild(E('div', 'ipc-sbar', '<span>Season tier ' + tierOf(S.xp) + '</span><div class="ip-bar"><i style="width:' + Math.round((tierOf(S.xp) >= TIERS ? 1 : (S.xp % TIER_XP)/TIER_XP)*100) + '%"></i></div><span class="ip-cnt">+' + K.fmt(out.sxp) + '</span>'));
+    var lines = [];
+    if (out.rankUp != null) lines.push(['New rank: ' + rankName(out.rankUp) + '! Your reward is waiting.', 'rgba(255,210,63,.25)', 'ranks']);
+    if (out.tierUps > 0) lines.push(['Season tier ' + out.tier + ' reached!' + (passReady() ? ' Rewards to claim.' : ''), 'rgba(52,211,153,.22)', 'pass']);
+    out.missions.forEach(function (m) { lines.push(['Mission done: ' + m, 'rgba(74,168,255,.22)', 'miss']); });
+    var E2 = eventData(); if (out.evPts > 0) lines.push([E2.e.n + ': +' + K.fmt(out.evPts) + ' points (' + K.fmt(E2.d.pts) + ' this week)', 'rgba(255,79,163,.18)', 'event']);
+    lines.slice(0, 4).forEach(function (l) { var n = E('button', 'ipc-new', esc(l[0])); n.type = 'button'; n.style.cssText += ';all:unset;box-sizing:border-box;display:block;width:100%;cursor:pointer;margin-top:6px;padding:8px 10px;border-radius:12px;font:800 13px/1.3 var(--body,system-ui);text-align:center;background:' + l[1]; n.addEventListener('click', function (e) { e.stopPropagation(); open(l[2]); }); wrap.appendChild(n); });
+    box.appendChild(wrap);
+    if (out.rankUp != null) setTimeout(function () { celebrate('rank'); }, 250);
+    else if (out.newBest) setTimeout(function () { celebrate('best'); }, 250);
+  }
+
+  /* ---------- products (off unless extraSells) ---------- */
+  function products() {
+    K.addProducts([
+      { id: 'season_pass', usd: '$4.99', grant: function () { seasonData().premium = true; save(); } },
+      { id: 'season_pass_plus', usd: '$9.99', grant: function () { var S = seasonData(); S.premium = true; S.xp = Math.min(TIERS*TIER_XP, S.xp + 10*TIER_XP); save(); } },
+      { id: 'weekly_deal', usd: '$1.99', grant: function () { var fl = featuredLook(); D.dl.got = D.dl.got || []; D.dl.got.push('vp'); pay({ c: VALUE_PACK.c, b: VALUE_PACK.b, it: owns(fl) ? [] : [fl] }); } },
+      { id: 'vip_monthly', usd: '$2.99', sub: true, active: function () { D.vip.until = Math.max(D.vip.until || 0, Date.now() + 3*DAY); save(); }, grant: function () { D.vip.until = Math.max(Date.now(), D.vip.until || 0) + 31*DAY; ['th:vip', 'fr:vip', 'ti:vip'].forEach(function (id) { if (D.lk.own.indexOf(id) < 0) D.lk.own.push(id); }); save(); } }
+    ]);
+  }
+
+  /* ---------- hooks into InkPlus ---------- */
+  var oInit = IP.init, oMenu = IP.menu, oEnd = IP.runEnd, oRes = IP.resultCard;
+  IP.init = function (o) {
+    var r = oInit.apply(IP, arguments);
+    try {
+      K = IP._kit; KEY = 'inkclimb.' + K.cfg().game; load(); products(); ready = true;
+      D.keyDay = D.keyDay || (K.streakLast() === K.today() ? K.today() : '');   // a login already claimed today before keys existed doesn't count twice
+      IP.onChange(checkLoginKey);
+      setTimeout(applyLooks, 0);
+    } catch (e) { ready = false; }
+    return r;
+  };
+  function checkLoginKey() { try { var last = K.streakLast(); if (last && last === K.today() && D.keyDay !== last) { D.keyDay = last; giveKeys(1, 'daily login'); } } catch (e) {} }
+  IP.menu = function (parent) {
+    var r = oMenu.apply(IP, arguments);
+    if (ready && parent) try { addCss(); card(parent); } catch (e) {}
+    return r;
+  };
+  IP.runEnd = function (opts) {
+    var info = oEnd.apply(IP, arguments);
+    if (ready) try { info.climb = onRunEnd(opts || {}, info); } catch (e) {}
+    return info;
+  };
+  IP.resultCard = function (parent, info) {
+    var r = oRes.apply(IP, arguments);
+    if (ready) try { resultAddon(parent); } catch (e) {}
+    return r;
+  };
+
+  window.InkClimb = {
+    version: 1,
+    config: function (o) {
+      o = o || {};
+      if (o.par) C.par = o.par;
+      if (o.canvas) C.canvas = o.canvas;
+      if (o.looks) o.looks.forEach(function (l) { C.looks[l.id] = l; });
+      if (D && o.best && o.best > D.best) D.best = Math.round(o.best), save();
+      if (ready) setTimeout(applyLooks, 0);
+    },
+    rankInfo: function (s) { return D ? rankInfo(s) : null; },
+    rankFor: function (s) { return D ? rankFor(s) : 0; },
+    best: function () { return D ? D.best : 0; },
+    open: open,
+    celebrate: function (k) { if (D) celebrate(k); },
+    ready: function () { return anyReady(); },
+    _data: function () { return D; },
+    _season: seasonData, _missions: missions, _event: eventData, _tierReward: tierReward, _par: par, _looks: LOOKS
+  };
+})();
+
+</script>
 <canvas id="game" aria-label="Juggle Jam game area"></canvas>
 <div class="hud">
   <div class="coins"><span class="ci"></span><span id="coinCount">0</span></div>
   <div>
-    <div class="score" id="score" hidden>0<div class="sub" id="bestMini">Best 0</div></div>
+    <div class="score" id="score" hidden>0<div class="sub" id="bestMini">Best 0</div><div class="rmini" id="rankMini"></div></div>
+    <div class="rlab" id="rankLab"></div>
     <div class="combo" id="combo"></div>
     <div class="powers" id="powers"></div>
   </div>
@@ -1549,6 +2481,10 @@ function trailBits(x, y, id, vx, vy, k){
   else if (id === "comet"){ FX.parts.push({x, y, vx: vx*0.5, vy: vy*0.5, life: 0.7, t: 0, col: R() < 0.3 ? "#ffffff" : "#7ad8ff", kind: "dot", sz: 4 + R()*3}); if (R() < 0.3) FX.parts.push({x, y, vx: vx + (R()-0.5)*40, vy: vy + (R()-0.5)*40, life: 0.5, t: 0, col: "#ffffff", kind: "star", sz: 3}); }
   else if (id === "galaxy"){ const cols = ["#a06aff", "#ff5ad0", "#5ac8ff", "#ffffff"]; for (let i = 0; i < 2; i++) FX.parts.push({x: x + (R()-0.5)*14*k, y: y + (R()-0.5)*14*k, vx: vx + (R()-0.5)*25, vy: vy + (R()-0.5)*25, life: 0.8, t: 0, col: cols[(R()*4) | 0], kind: R() < 0.35 ? "star" : "dot", sz: 2 + R()*3}); }
   else if (id === "goldrush"){ if (R() < 0.7) FX.parts.push({x: x + (R()-0.5)*14*k, y: y + (R()-0.5)*14*k, vx: vx + (R()-0.5)*20, vy: vy + 30, life: 0.7, t: 0, col: R() < 0.5 ? "#ffd23f" : "#fff6a8", kind: R() < 0.5 ? "star" : "ring", sz: 3 + R()*3}); }
+  else if (id === "inksplash"){ if (R() < 0.6) FX.parts.push({x: x + (R()-0.5)*12*k, y: y + (R()-0.5)*12*k, vx: vx + (R()-0.5)*30, vy: vy + 40 + R()*40, life: 0.7, t: 0, col: ["#3b2a9e", "#6a4cff", "#ff4fa3"][(R()*3) | 0], kind: "dot", sz: 3 + R()*4}); }
+  else if (id === "lightning"){ FX.parts.push({x: x + (R()-0.5)*8*k, y: y + (R()-0.5)*8*k, vx: vx*0.3, vy: vy*0.3, life: 0.35, t: 0, col: R() < 0.5 ? "#cfe9ff" : "#5ac8ff", kind: "dot", sz: 2 + R()*2}); if (R() < 0.25) FX.parts.push({x: x + (R()-0.5)*20*k, y: y + (R()-0.5)*20*k, vx: 0, vy: 0, life: 0.18, t: 0, col: "#ffffff", kind: "star", sz: 6 + R()*4}); }
+  else if (id === "snow"){ if (R() < 0.55) FX.parts.push({x: x + (R()-0.5)*18*k, y: y + (R()-0.5)*18*k, vx: vx*0.2 + (R()-0.5)*20, vy: vy*0.2 + 25, life: 1.1, t: 0, col: R() < 0.7 ? "#ffffff" : "#bfe8ff", kind: R() < 0.3 ? "star" : "dot", sz: 2 + R()*2.5}); }
+  else if (id === "neonpulse"){ if (R() < 0.45) FX.parts.push({x, y, vx: vx*0.4, vy: vy*0.4, life: 0.6, t: 0, col: (performance.now()/200 | 0) % 2 ? "#4af2ff" : "#ff4fd8", kind: "ring", sz: 3 + R()*4}); }
   else { if (R() < 0.6) FX.parts.push({x: x + (R()-0.5)*12*k, y: y + (R()-0.5)*12*k, vx, vy, life: 0.45, t: 0, col: "rgba(255,255,255,.75)", kind: "dot", sz: 2 + R()*2}); }
 }
 function drawHat(c, id, k){
@@ -1567,6 +2503,10 @@ function drawHat(c, id, k){
   else if (id === "halo"){ c.strokeStyle = "#fff3a0"; c.lineWidth = 2.6*k; c.shadowColor = "#ffe14a"; c.shadowBlur = 8*k; c.beginPath(); c.ellipse(0, -9*k, 9*k, 3*k, 0, 0, 7); c.stroke(); c.shadowBlur = 0; }
   else if (id === "laurel"){ c.fillStyle = "#ffcf3a"; for (let sd = -1; sd <= 1; sd += 2) for (let i = 0; i < 5; i++){ const a = Math.PI*(0.95 + i*0.13), x = Math.cos(a)*9*k*sd, y = Math.sin(a)*7*k + 1*k; c.save(); c.translate(x, y); c.rotate(sd*(a - Math.PI/2)); c.beginPath(); c.ellipse(0, 0, 1.8*k, 3.6*k, 0, 0, 7); c.fill(); c.restore(); } c.fillStyle = "#ff5a7a"; c.beginPath(); c.arc(0, -6.5*k, 1.8*k, 0, 7); c.fill(); }
   else if (id === "starcap"){ c.fillStyle = "#ff4fa3"; c.beginPath(); c.arc(0, 2*k, 9*k, Math.PI, 0); c.fill(); c.fillRect(0, 0.5*k, 13*k, 2.6*k); c.fillStyle = "#ffd23f"; c.beginPath(); for (let i = 0; i < 10; i++){ const a = -Math.PI/2 + i*Math.PI/5, rr2 = (i % 2 ? 1.6 : 3.8)*k; c.lineTo(Math.cos(a)*rr2, -3*k + Math.sin(a)*rr2); } c.closePath(); c.fill(); }
+  else if (id === "inkhorns"){ c.fillStyle = "#3b2a9e"; for (let sd = -1; sd <= 1; sd += 2){ c.beginPath(); c.moveTo(sd*4*k, 2*k); c.quadraticCurveTo(sd*14*k, -2*k, sd*11*k, -15*k); c.quadraticCurveTo(sd*9*k, -6*k, sd*1.5*k, -1*k); c.closePath(); c.fill(); } c.fillStyle = "#ff4fa3"; c.beginPath(); c.arc(-11*k, -15*k, 1.6*k, 0, 7); c.arc(11*k, -15*k, 1.6*k, 0, 7); c.fill(); }
+  else if (id === "flame"){ const tt = performance.now()/120; const cols = ["#ff4a2a", "#ff8a2a", "#ffd447"]; for (let j = 0; j < 3; j++){ c.fillStyle = cols[j]; c.beginPath(); c.moveTo(-10*k, 3*k); for (let i = 0; i <= 4; i++){ const x = -10*k + i*5*k, h = (12 - j*3.5 + Math.sin(tt + i*1.7)*2.2)*k; c.lineTo(x - 2.5*k, -h*0.45); c.lineTo(x, -h); } c.lineTo(10*k, 3*k); c.closePath(); c.fill(); } }
+  else if (id === "visor"){ c.shadowColor = "#4af2ff"; c.shadowBlur = 10*k; c.fillStyle = "#4af2ff"; rr(c, -11*k, 4*k, 22*k, 5*k, 2.5*k); c.fill(); c.shadowBlur = 0; c.fillStyle = "rgba(255,255,255,.8)"; c.fillRect(-7*k, 5*k, 5*k, 1.4*k); c.fillStyle = "#1d1d26"; c.fillRect(-12*k, 5.5*k, 2*k, 2*k); c.fillRect(10*k, 5.5*k, 2*k, 2*k); }
+  else if (id === "frostcrown"){ c.fillStyle = "#bfe8ff"; c.strokeStyle = "#5ac8ff"; c.lineWidth = 1.2*k; c.beginPath(); c.moveTo(-10*k, 3*k); const pk = [-8, -4, 0, 4, 8], hh = [8, 12, 15, 12, 8]; for (let i = 0; i < 5; i++){ c.lineTo((pk[i] - 2)*k, -1*k); c.lineTo(pk[i]*k, -hh[i]*k); c.lineTo((pk[i] + 2)*k, -1*k); } c.lineTo(10*k, 3*k); c.closePath(); c.fill(); c.stroke(); c.fillStyle = "#ffffff"; c.beginPath(); c.arc(0, -4*k, 1.6*k, 0, 7); c.fill(); }
   c.restore();
 }
 function drawEyes(c, x, y, k, blink){ c.fillStyle = "#1d1d26"; if (blink){ c.fillRect(x - 5*k, y - 0.6*k, 3.4*k, 1.2*k); c.fillRect(x + 1.6*k, y - 0.6*k, 3.4*k, 1.2*k); return; } c.beginPath(); c.arc(x - 3*k, y, 1.7*k, 0, 7); c.arc(x + 3*k, y, 1.7*k, 0, 7); c.fill(); c.fillStyle = "#fff"; c.beginPath(); c.arc(x - 2.5*k, y - 0.6*k, 0.6*k, 0, 7); c.arc(x + 3.5*k, y - 0.6*k, 0.6*k, 0, 7); c.fill(); }
@@ -1762,10 +2702,15 @@ const DEF_EQ = {color: "cherry", shape: "classic", hat: "none", trail: "glow"};
 const PLUS = G.plus || {};
 const CUR = Object.assign({ name: "Coins", one: "Coin", color: "#ffcf3a" }, PLUS.currency || {});
 const curWord = n => (n === 1 ? CUR.one : CUR.name).toLowerCase();
+const CLIMB_LOOKS = { hat: [["inkhorns", "Ink Horns"], ["flame", "Flame Crown"], ["visor", "Neon Visor"], ["frostcrown", "Frost Crown"]],
+  trail: [["inksplash", "Ink Splash"], ["lightning", "Lightning"], ["snow", "Snowfall"], ["neonpulse", "Neon Pulse"]] };
 (function addLooks(){
   const hats = [{id:"cat", name:"Cat Ears", price:500, lvl:6}, {id:"viking", name:"Viking", price:900, lvl:12}, {id:"diamond", name:"Diamond Crown", price:2000, lvl:25}, {id:"halo", name:"Halo", price:3000, lvl:40},
     {id:"starcap", name:"Star Cap", price:0, excl:"starter"}, {id:"laurel", name:"Golden Laurel", price:0, excl:"streak14"}];
   const trails = [{id:"comet", name:"Comet", price:800, lvl:10}, {id:"galaxy", name:"Galaxy", price:1500, lvl:20}, {id:"goldrush", name:"Gold Rush", price:0, excl:"streak7"}];
+  // Climb rewards (InkClimb): season pass and rank looks that can't be bought.
+  for (const h of CLIMB_LOOKS.hat) hats.push({id: h[0], name: h[1], price: 0, excl: "climb"});
+  for (const t of CLIMB_LOOKS.trail) trails.push({id: t[0], name: t[1], price: 0, excl: "climb"});
   for (const cat of ["color", "shape", "hat", "trail"]) for (const it of G.shop[cat]) if (it.lvl == null && !it.excl){ it.lvl = it.price >= 400 ? 5 : it.price >= 250 ? 3 : 0; }
   if (PLUS.looks !== false){
     for (const h of hats) if (!G.shop.hat.some(i => i.id === h.id)) G.shop.hat.push(h);
@@ -1805,6 +2750,21 @@ function resize(){ FX.DPR = Math.min(2, window.devicePixelRatio || 1); FX.W = wi
 window.addEventListener("resize", resize); resize();
 // ---------- state ----------
 let run = null, state = "menu", lastT = 0, endHandled = false, resultAt = 0, menuRun = null, worldI = 0, bannerT = 0;
+// Juice: big call-outs (new best, new rank, combo), hit-stop when you lose, edge glow on long combos.
+const CLIMB = () => window.InkClimb || null;
+let callT = 0, callS = "", callC = "#fff", hitT = 0, lastScore = 0, glowT = 0;
+const COMBO_STEPS = [10, 25, 50, 100, 200, 400];
+function callout(text, col, big){ callS = text; callC = col || "#fff"; callT = big ? 2.2 : 1.6; }
+function fanfare(){ beep(523, 0.1, "triangle", 0.07); setTimeout(() => beep(659, 0.1, "triangle", 0.07), 90); setTimeout(() => beep(784, 0.1, "triangle", 0.07), 180); setTimeout(() => beep(1047, 0.22, "triangle", 0.08), 270); }
+function juice(r){
+  if (!r.alive){ if (!r._dead){ r._dead = true; hitT = 0.45; FX.shakeT = Math.max(FX.shakeT, 0.35); buzz(60); } return; }
+  r._dead = false;
+  if (!r._nb && S.best > 0 && r.score > S.best){ r._nb = true; callout("NEW BEST!", "#ffd447", true); fanfare(); FX.flashT = 0.08; puff(FX.W/2, FX.H*0.3, 50, "#ffd447", 380, 0.9, "star"); }
+  const C = CLIMB();
+  if (C){ const ri = C.rankFor(r.score); if (r._rk == null) r._rk = Math.max(ri, C.rankFor(S.best)); if (ri > r._rk){ r._rk = ri; const info = C.rankInfo(r.score); callout(info.name.toUpperCase() + " RANK!", info.col, true); fanfare(); FX.flashT = 0.1; puff(FX.W/2, FX.H*0.3, 70, info.col, 420, 1, "star"); } }
+  const cm = r._cm || 0; for (const st of COMBO_STEPS) if (r.combo >= st && cm < st){ r._cm = st; callout("COMBO " + st + "!", "#7ef7e0"); beep(600 + COMBO_STEPS.indexOf(st)*120, 0.14, "square", 0.05, 1200 + COMBO_STEPS.indexOf(st)*160); FX.shakeT = Math.max(FX.shakeT, 0.12); glowT = 1; }
+  if (r.combo < (r._cm || 0)) r._cm = r.combo < 10 ? 0 : r._cm;
+}
 function levelFor(mode){ if (mode === "chill") return 2; if (mode === "normal") return 5; if (mode === "wild") return 8; return autoLevel(); }
 function autoLevel(){
   const runs = S.runs.slice(-6);
@@ -1831,7 +2791,7 @@ function show(id){ ["menu", "shop", "result"].forEach(s => $(s).hidden = s !== i
 function startRun(){
   const lvl = levelFor(S.mode);
   run = Core.createRun({level: lvl}); run.lvl = lvl;
-  state = "play"; FX.parts = []; FX.texts = []; endHandled = false; worldI = 0; bannerT = 1.6;
+  state = "play"; FX.parts = []; FX.texts = []; endHandled = false; worldI = 0; bannerT = 1.6; callT = 0; hitT = 0; lastScore = 0; glowT = 0;
   G.reset && G.reset(run);
   run.plus = IP ? IP.runStart() : null;
   if (run.plus){
@@ -1871,7 +2831,7 @@ function endRun(){
   S.coins += run.coins + bonus; if (isBest) S.best = sc;
   S.runs.push({s: sc, t: Math.round(run.time*10)/10, l: run.lvl}); S.runs = S.runs.slice(-12);
   save();
-  $("rScore").textContent = sc; $("rBest").hidden = !isBest;
+  countUp($("rScore"), sc); $("rBest").hidden = !isBest; $("rankLab").textContent = ""; $("rankMini").innerHTML = "";
   $("rWorld").textContent = Core.WORLDS[Core.worldIndex(sc)].name;
   $("rCoins").textContent = "+" + (run.coins + bonus) + " " + curWord(run.coins + bonus) + (bonus ? " (" + bonus + " bonus)" : "");
   if (IP){ const info = IP.runEnd({ time: run.time, coins: run.coins, score: sc }); IP.resultCard($("inkPlusRes"), info); }
@@ -1882,6 +2842,7 @@ function endRun(){
   show("result"); $("score").hidden = true; $("combo").textContent = ""; $("powers").innerHTML = "";
   if (window.InkMoney){ InkMoney.gameplayStop(); const got = run.coins; InkMoney.rewardButton($("inkReward"), { amount: got, min: 15, unit: CUR.name.toLowerCase(), grant: n => { S.coins += n; save(); $("rCoins").textContent = "+" + (got + bonus + n) + " " + curWord(got + bonus + n); $("coinCount").textContent = S.coins; } }); }
 }
+function countUp(el, to){ const t0 = performance.now(), d = Math.min(900, 300 + to*2); el.textContent = "0"; (function step(){ const f = Math.min(1, (performance.now() - t0)/d); el.textContent = Math.round(to*(1 - Math.pow(1 - f, 3))); if (f < 1) requestAnimationFrame(step); else if (to > 0) beep(880, 0.08, "triangle", 0.05); })(); }
 // Between runs a game site may show an ad (InkMoney decides; the app and our own site never do).
 let breaking = false;
 function again(){ if (breaking) return; breaking = true; const go = () => { breaking = false; startRun(); }; if (window.InkMoney) InkMoney.breakTime().then(go, go); else go(); }
@@ -1928,12 +2889,13 @@ function renderShop(){
     const nm = document.createElement("span"); nm.textContent = it.name;
     const pr = document.createElement("span"); pr.className = "price";
     if (on) pr.textContent = "Using"; else if (own) pr.textContent = "Owned";
-    else if (excl){ pr.className = "price lock"; pr.textContent = IP ? IP.exclusiveLabel(it.excl) : "Special"; }
+    else if (excl){ pr.className = "price lock"; pr.textContent = it.excl === "climb" ? "Climb reward" : IP ? IP.exclusiveLabel(it.excl) : "Special"; }
     else if (lockLv){ pr.className = "price lock"; pr.textContent = "Level " + lockLv; }
     else { const ci = document.createElement("span"); ci.className = "ci"; pr.appendChild(ci); pr.appendChild(document.createTextNode(String(it.price))); }
     b.append(c, nm, pr);
     b.addEventListener("click", () => {
       if (own){ S.eq[cat] = it.id; save(); renderShop(); beep(700, 0.07); return; }
+      if (excl && it.excl === "climb"){ toast(it.name + ": a Season Pass or rank reward"); if (window.InkClimb) InkClimb.open(it.id === "flame" || it.id === "lightning" ? "ranks" : "pass"); return; }
       if (excl){ toast(it.name + ": " + (IP ? IP.exclusiveLabel(it.excl) : "special item")); if (IP && it.excl === "starter") IP.openStore("coins"); else if (IP) IP.openDaily(); return; }
       if (lockLv){ toast("Reach level " + lockLv + " to unlock " + it.name); beep(200, 0.12, "square", 0.04); return; }
       if (S.coins < it.price){ const n = it.price - S.coins; toast("You need " + n + " more " + curWord(n)); beep(200, 0.12, "square", 0.04); return; }
@@ -1965,7 +2927,10 @@ function drawParts(c, dt){
   c.globalAlpha = 1;
 }
 function updateHud(r){
+  if (r.score !== lastScore){ const sEl = $("score"); if (r.score - lastScore >= 1){ sEl.classList.add("bump"); clearTimeout(sEl._b); sEl._b = setTimeout(() => sEl.classList.remove("bump"), 90); } lastScore = r.score; }
   $("score").firstChild.nodeValue = r.score;
+  const C = CLIMB();
+  if (C){ const ri = C.rankInfo(r.score); if (ri && ri.known && isFinite(ri.nextScore)){ const w = Math.round(ri.frac*100); const h = '<i style="width:' + w + '%;background:' + ri.nextCol + '"></i>'; if ($("rankMini").innerHTML !== h) $("rankMini").innerHTML = h; const lab = ri.next + " at " + ri.nextScore; if ($("rankLab").textContent !== lab) $("rankLab").textContent = lab; } }
   $("coinCount").textContent = S.coins + r.coins;
   $("combo").textContent = r.combo >= 4 ? "Combo " + r.combo + (Core.mult(r) > 1 ? "  x" + Core.mult(r) : "") : "";
   const html = G.powers(r).map(p => '<span class="pw" style="color:' + p[1] + '">' + p[0] + "</span>").join("");
@@ -1984,7 +2949,9 @@ function frame(now){
     menuRun.events = []; r = menuRun; eq = DEF.eq; demo = true;
   }
   if (state === "play" && run){
-    for (let i = 0; i < 4; i++){ Core.step(run, dt/4, G.control(run)); if (run._pt) stretchPowers(run); }
+    const sdt = hitT > 0 ? dt*0.25 : dt; if (hitT > 0) hitT -= dt;
+    for (let i = 0; i < 4; i++){ Core.step(run, sdt/4, G.control(run)); if (run._pt) stretchPowers(run); }
+    juice(run);
     if (!run.alive && run.deadT >= 0.25 && !endHandled) lose();
   } else if ((state === "result" || state === "offer") && run && !run.alive){ run.deadT += dt; }
   if (!r) return;
@@ -2003,6 +2970,21 @@ function frame(now){
     cx.font = "700 " + fs + "px " + '"' + G.fontName + '", sans-serif'; cx.fillStyle = "rgba(0,0,0,.35)"; cx.fillText(Core.WORLDS[worldI].name, FX.W/2, FX.H*G.bannerY + 3);
     cx.fillStyle = "#fff"; cx.fillText(Core.WORLDS[worldI].name, FX.W/2, FX.H*G.bannerY); cx.globalAlpha = 1;
   }
+  if (!demo && state === "play"){
+    if (r.combo >= 10 || glowT > 0){
+      glowT = Math.max(0, glowT - dt); const a = Math.min(0.32, 0.1 + (r.combo >= 10 ? 0.06*Math.sin(t*6) + 0.08 : 0) + glowT*0.2);
+      const gr = cx.createRadialGradient(FX.W/2, FX.H/2, Math.min(FX.W, FX.H)*0.35, FX.W/2, FX.H/2, Math.max(FX.W, FX.H)*0.75);
+      gr.addColorStop(0, "rgba(0,0,0,0)"); gr.addColorStop(1, "rgba(126,247,224," + a.toFixed(3) + ")"); cx.fillStyle = gr; cx.fillRect(0, 0, FX.W, FX.H);
+    }
+    if (!r.alive && hitT > 0){ cx.fillStyle = "rgba(255,40,60," + (0.25*hitT/0.45).toFixed(3) + ")"; cx.fillRect(0, 0, FX.W, FX.H); }
+    if (callT > 0){
+      callT -= dt; const life = callT, sc = 1 + Math.max(0, life - 1.4)*0.9;
+      cx.save(); cx.globalAlpha = Math.min(1, life*1.6); cx.translate(FX.W/2, FX.H*Math.min(0.62, G.bannerY + 0.1)); cx.scale(sc, sc);
+      cx.textAlign = "center"; cx.textBaseline = "middle"; const fs = Math.max(26, Math.min(44, FX.W/10));
+      cx.font = "700 " + fs + "px " + '"' + G.fontName + '", sans-serif'; const tw = cx.measureText(callS).width; if (tw > FX.W*0.88) cx.scale(FX.W*0.88/tw, FX.W*0.88/tw); cx.lineWidth = 6; cx.strokeStyle = "rgba(0,0,0,.45)"; cx.strokeText(callS, 0, 0);
+      cx.fillStyle = callC; cx.fillText(callS, 0, 0); cx.restore();
+    }
+  }
   cx.restore();
   if (state === "play" && run) updateHud(run);
   if (state === "shop"){ const pc = $("preview"); G.preview(pc.getContext("2d"), S.eq, 300, t); }
@@ -2019,6 +3001,14 @@ if (IP){
       starter: { name: "Star Cap hat", owned: () => S.owned.hat.includes("starcap"), grant: () => { S.owned.hat.push("starcap"); save(); } } } });
   IP.toast = toast;
   IP.canPopup = () => state === "menu";
+  if (window.InkClimb){
+    // A good score for this game: where the 4th world starts (Platinum rank). Ranks scale from it.
+    let par = 0; for (let sc = 10; sc <= 200000 && !par; sc += sc < 2000 ? 10 : 100) if (Core.worldIndex(sc) >= 3) par = sc;
+    const looks = [];
+    for (const cat of ["hat", "trail"]) for (const l of CLIMB_LOOKS[cat]) looks.push({ id: cat + ":" + l[0], name: l[1] + (cat === "hat" ? " hat" : " trail"),
+      owned: () => S.owned[cat].includes(l[0]), grant: () => { S.owned[cat].push(l[0]); save(); } });
+    InkClimb.config({ par: G.climbPar || par || 500, best: S.best, canvas: cv, looks });
+  }
   IP.menu($("inkPlus"));
   IP.onChange(() => { if (state === "menu") syncMenu(); });
 }
