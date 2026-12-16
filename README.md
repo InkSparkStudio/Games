@@ -24,6 +24,8 @@ The home page (`index.html`, with `icons/` and `favicon.svg`) lists every game, 
 - `pufflander/` – Puff Lander
 - `deepcast/` – Deep Cast
 - `snackshack/` – Snack Shack
+- `emberpatrol/` – Ember Patrol
+- `flockrush/` – Flock Rush
 
 `privacy/` and `terms/` hold the Privacy Policy and Terms of Service, linked from the home page footer.
 
