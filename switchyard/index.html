@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<meta name="game-build" content="2026-12-14T14:44:43Z">
+<meta name="game-build" content="2026-12-16T04:06:08Z">
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -649,7 +649,7 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
   // Game codes (2 letters) used in Shopify SKUs (IP-<code>-<pack>) and in redeem codes <code><pack><qty>-<order>-<check>.
   var GAMECODE = { shardkeep: 'SK', paperRapids: 'PR', dashbounce: 'DB', orbithop: 'OH', shieldSpin: 'SS', pulsePop: 'PP', snowballRoll: 'SB',
     zipLineKid: 'ZL', skyTurret: 'ST', hiveHold: 'HH', switchYard: 'SY', skyCake: 'SC', beamBounce: 'BB', colorTide: 'CT', fireflyJar: 'FJ',
-    juggleJam: 'JJ', ghostLight: 'GL', puffLander: 'PL', deepCast: 'DC', snackShack: 'SN' };
+    juggleJam: 'JJ', ghostLight: 'GL', puffLander: 'PL', deepCast: 'DC', snackShack: 'SN', emberPatrol: 'EP', flockRush: 'FR' };
   var WEBPACK = { S: STARTER.id, B: BUNDLE.id, X: 'coins_small', M: 'coins_medium', L: 'coins_large', H: 'coins_huge', P: 'season_pass', Q: 'season_pass_plus', W: 'weekly_deal' };
   function webCfg() { var w = window.INK_WEB && window.INK_WEB.packs; return mode === 'web' && w && w.on ? w : null; }
   function gameCode() { return GAMECODE[cfg.game] || ''; }
@@ -1401,6 +1401,8 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
   var C = { par: 0, best: 0, canvas: null, looks: {} };
   var DAY = 86400000, EPOCH = new Date(2026, 11, 14);   // Monday 14 Dec 2026, local midnight: season 1, week 1
   var TIER_XP = 150, TIERS = 40, SEASON_DAYS = 28;
+  // Extension points for add-on events (money/inkfest.js): tabs, run-end hooks, result lines, effects, look sources.
+  var EXT = { init: [], tabs: [], runEnd: [], result: [], banner: [], tap: {}, cele: {}, draw: {}, src: {} };
   var reduce = false; try { reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
 
   /* ---------- time ---------- */
@@ -1688,6 +1690,7 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
     M.daily.concat(M.weekly).forEach(function (m) { if (trackMission(m, run)) out.missions.push(missionText(m)); });
     var E = eventData(), pts = E.e.pts(run); E.d.pts += pts; out.evPts = pts;
     E.d.runs.push({ s: run.s, t: Math.round(run.t), c: run.c }); E.d.runs.sort(function (a, b) { return E.e.pts(b) - E.e.pts(a); }); E.d.runs = E.d.runs.slice(0, 5);
+    EXT.runEnd.forEach(function (f) { try { f(run, out); } catch (e) {} });
     save();
     lastRun = out;
     return out;
@@ -1728,6 +1731,7 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
   function burst(x, y, n, cols, spd, life, kind, g) { for (var i = 0; i < n; i++) { var a = Math.random()*Math.PI*2, s = spd*(0.35 + Math.random()*0.65); P({ x: x, y: y, vx: Math.cos(a)*s, vy: Math.sin(a)*s, life: life*(0.7 + Math.random()*0.5), col: cols[i % cols.length], kind: kind, g: g || 0, sz: 2 + Math.random()*3 }); } }
   function tapFx(id, x, y) {
     if (parts.length > 400) return;
+    if (EXT.tap[id]) return EXT.tap[id](x, y);
     if (id === 'tp:spark') burst(x, y, 8, ['#fff6a8', '#ffffff'], 140, 0.45, 'star');
     else if (id === 'tp:ripple') { P({ x: x, y: y, kind: 'ring', sz: 4, grow: 90, life: 0.5, col: 'rgba(255,255,255,.9)' }); P({ x: x, y: y, kind: 'ring', sz: 2, grow: 50, life: 0.4, col: 'rgba(150,230,255,.9)' }); }
     else if (id === 'tp:hearts') burst(x, y, 5, ['#ff5a8a', '#ff9ac0'], 90, 0.7, 'heart', -60);
@@ -1742,7 +1746,8 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
     if (!fxx) fxSetup(); if (!fxx) return;
     var id = D.lk.eq.cele, W = innerWidth, H = innerHeight, n = reduce ? 0.3 : 1, i;
     var big = kind === 'rank' ? 1.4 : 1;
-    if (id === 'ce:fireworks' || id === 'ce:lasers') {
+    if (EXT.cele[id] && kind !== 'chest') EXT.cele[id](W, H, n, big);
+    else if (id === 'ce:fireworks' || id === 'ce:lasers') {
       for (i = 0; i < 5*big; i++) (function (j) { setTimeout(function () { burst(W*(0.15 + Math.random()*0.7), H*(0.15 + Math.random()*0.35), Math.round(40*n), ['#ff5a5a', '#ffd23f', '#5ad66a', '#4aa8ff', '#ff4fa3', '#ffffff'], 320, 1.1, id === 'ce:lasers' ? 'line' : 'dot', 140); }, j*260); })(i);
     } else if (id === 'ce:stars' || id === 'ce:gold') {
       var cols = id === 'ce:gold' ? ['#ffd23f', '#fff1a0', '#e0a400'] : ['#ffffff', '#ffd23f', '#7ac8ff'];
@@ -1772,6 +1777,7 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
       else if (p.kind === 'rect') { fxx.save(); fxx.translate(p.x, p.y); fxx.rotate((p.rot || 0) + p.t*8); fxx.fillRect(-p.sz, -p.sz*0.5, p.sz*2, p.sz); fxx.restore(); }
       else if (p.kind === 'line') { fxx.lineWidth = 2; fxx.beginPath(); fxx.moveTo(p.x, p.y); fxx.lineTo(p.x - p.vx*0.06, p.y - p.vy*0.06); fxx.stroke(); }
       else if (p.kind === 'bolt') { fxx.lineWidth = 3; fxx.shadowColor = '#8fd0ff'; fxx.shadowBlur = 12; fxx.beginPath(); var y = p.y - p.sz, x = p.x; fxx.moveTo(x, y); for (var i = 0; i < 6; i++) { x = p.x + (Math.random() - 0.5)*24; y += p.sz/6; fxx.lineTo(x, y); } fxx.stroke(); fxx.shadowBlur = 0; }
+      else if (EXT.draw[p.kind]) EXT.draw[p.kind](fxx, p, a);
       else { fxx.beginPath(); fxx.arc(p.x, p.y, p.sz, 0, 7); fxx.fill(); }
     });
     fxx.globalAlpha = 1;
@@ -1829,10 +1835,13 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
         '<div class="ipc-ti">' + esc(titleText() || (ri.known && isFinite(ri.nextScore) ? 'Next: ' + ri.next + ' at ' + K.fmt(ri.nextScore) : 'Play a few runs to get ranked')) + '</div>';
       top.appendChild(who); box.appendChild(top);
       var frac = tier >= TIERS ? 1 : (S.xp % TIER_XP)/TIER_XP;
+      EXT.banner.forEach(function (f) { try { f(box); } catch (e) {} });
       box.appendChild(E('div', 'ipc-sbar', '<span>' + esc(SEASON_NAMES[seasonIdx() % SEASON_NAMES.length]) + ' &middot; Tier ' + tier + '</span><div class="ip-bar"><i style="width:' + Math.round(frac*100) + '%"></i></div><span style="opacity:.75">' + left(seasonEnd()) + '</span>'));
       var chips = E('div', 'ipc-chips');
       var dots = { pass: passReady(), miss: missionsReady(), event: eventReady(), ranks: rankReady(), chest: chestReady() };
-      [['pass', 'star', '#ffd23f', 'Pass'], ['miss', 'cal', '#34d399', 'Missions'], ['event', 'gift', '#ff4fa3', 'Event'], ['ranks', 'shield', ri.col, 'Ranks'], ['chest', 'gift', '#ffb03a', 'Chests' + (D.keys ? ' ' + D.keys : '')], ['locker', 'bag', '#7ac8ff', 'Locker'], ['shop', 'coin', '#ffd23f', 'Deals']].forEach(function (c) {
+      var chipList = [['pass', 'star', '#ffd23f', 'Pass'], ['miss', 'cal', '#34d399', 'Missions'], ['event', 'gift', '#ff4fa3', 'Event'], ['ranks', 'shield', ri.col, 'Ranks'], ['chest', 'gift', '#ffb03a', 'Chests' + (D.keys ? ' ' + D.keys : '')], ['locker', 'bag', '#7ac8ff', 'Locker'], ['shop', 'coin', '#ffd23f', 'Deals']];
+      extTabs().forEach(function (t) { chipList.unshift([t.id, t.icon, t.col, t.chip || t.label]); dots[t.id] = t.ready(); });
+      chipList.forEach(function (c) {
         var b = E('button', 'ipc-chip', K.icon(c[1], c[2], 16) + esc(c[3])); b.type = 'button';
         if (dots[c[0]]) b.appendChild(E('span', 'ip-dot'));
         b.addEventListener('click', function (e) { e.stopPropagation(); open(c[0]); });
@@ -1848,7 +1857,9 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
   function passReady() { var S = seasonData(), t = tierOf(S.xp), n = 0; for (var i = 1; i <= t; i++) { if (S.free.indexOf(i) < 0) n++; if (hasPremium() && S.prem.indexOf(i) < 0) n++; } return n; }
   function rankReady() { var r = rankFor(D.best), n = 0; for (var i = 1; i <= Math.min(r, 9); i++) if (D.rank.got.indexOf(i) < 0) n++; return n; }
   function chestReady() { return (D.keys || 0) >= 1 ? 1 : 0; }
-  function anyReady() { return passReady() + missionsReady() + eventReady() + rankReady() + chestReady(); }
+  function anyReady() { var n = passReady() + missionsReady() + eventReady() + rankReady() + chestReady(); extTabs().forEach(function (t) { n += t.ready() ? 1 : 0; }); return n; }
+  function extTabs() { return EXT.tabs.filter(function (t) { try { return t.show(); } catch (e) { return false; } }); }
+  function extTab(id) { for (var i = 0; i < EXT.tabs.length; i++) if (EXT.tabs[i].id === id) return EXT.tabs[i]; return null; }
 
   /* ---------- the Climb sheet ---------- */
   var tab = 'pass';
@@ -1857,17 +1868,23 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
     addCss();
     var sh = K.overlay(false, function () { K.changed(); });
     var titles = { pass: 'Season Pass', miss: 'Missions', event: 'Event', ranks: 'Ranks', chest: 'Chests', locker: 'Locker', shop: 'Deals' };
+    var xt = extTabs(), cur = extTab(tab);
+    if (cur && xt.indexOf(cur) < 0) { tab = 'pass'; cur = null; }
+    xt.forEach(function (t) { titles[t.id] = t.title || t.label; });
     K.head(sh, titles[tab] || 'Climb');
     var tabs = E('div', 'ipc-tabs');
-    [['pass', 'Pass'], ['miss', 'Missions'], ['event', 'Event'], ['ranks', 'Ranks'], ['chest', 'Chests'], ['locker', 'Locker'], ['shop', 'Deals']].forEach(function (t) {
+    var tabList = [['pass', 'Pass'], ['miss', 'Missions'], ['event', 'Event'], ['ranks', 'Ranks'], ['chest', 'Chests'], ['locker', 'Locker'], ['shop', 'Deals']];
+    xt.forEach(function (t) { tabList.unshift([t.id, t.label]); });
+    tabList.forEach(function (t) {
       var b = E('button', 'ip-tab', esc(t[1])); b.type = 'button'; b.setAttribute('aria-pressed', String(tab === t[0]));
-      var n = { pass: passReady(), miss: missionsReady(), event: eventReady(), ranks: rankReady(), chest: chestReady() }[t[0]]; if (n) b.appendChild(E('span', 'ip-dot'));
+      var xx = extTab(t[0]), n = xx ? xx.ready() : { pass: passReady(), miss: missionsReady(), event: eventReady(), ranks: rankReady(), chest: chestReady() }[t[0]]; if (n) b.appendChild(E('span', 'ip-dot'));
       b.addEventListener('click', function (e) { e.stopPropagation(); tab = t[0]; open(); });
       tabs.appendChild(b);
     });
     sh.appendChild(tabs);
     var body = E('div', 'ip-list'); sh.appendChild(body);
-    ({ pass: passTab, miss: missTab, event: eventTab, ranks: ranksTab, chest: chestTab, locker: lockerTab, shop: shopTab })[tab](body);
+    if (cur) cur.render(body, sh);
+    else ({ pass: passTab, miss: missTab, event: eventTab, ranks: ranksTab, chest: chestTab, locker: lockerTab, shop: shopTab })[tab](body);
     K.beep(620, 0.06);
   }
   function note(body, html) { var n = E('div', 'ip-note', html); n.style.margin = '0 2px 6px'; body.appendChild(n); return n; }
@@ -2068,12 +2085,13 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
       b.appendChild(sw);
       b.appendChild(E('span', '', esc(l.n)));
       var pr = on ? '<span class="ipc-pr" style="color:#34d399">Using</span>' : own ? '<span class="ipc-pr" style="color:#fff">Owned</span>' :
-        l.x ? '<span class="ipc-pr x">' + esc({ season: 'Season Pass', premium: 'Premium Pass', event: 'Weekly event', rank: 'Rank reward', vip: 'VIP', chest: 'Chest find' }[l.x]) + '</span>' :
+        l.x ? '<span class="ipc-pr x">' + esc(EXT.src[l.x] ? EXT.src[l.x].label : { season: 'Season Pass', premium: 'Premium Pass', event: 'Weekly event', rank: 'Rank reward', vip: 'VIP', chest: 'Chest find' }[l.x]) + '</span>' :
           '<span class="ipc-pr">' + K.coinIcon(11) + K.fmt(K.k(l.p)) + '</span>';
       b.appendChild(E('span', '', pr));
       b.addEventListener('click', function (e) {
         e.stopPropagation();
         if (own) { D.lk.eq[l.k] = l.id; save(); applyLooks(); if (l.k === 'cele') celebrate('try'); else if (l.k === 'tap') tapFx(l.id, innerWidth/2, innerHeight*0.4); K.beep(700, 0.07); open('locker'); return; }
+        if (l.x && EXT.src[l.x]) { K.toast(l.n + ' comes from: ' + EXT.src[l.x].from); var st = EXT.src[l.x].tab; if (st && extTab(st) && extTabs().indexOf(extTab(st)) >= 0) open(st); else open('locker'); return; }
         if (l.x) { K.toast(l.n + ' comes from: ' + { season: 'the Season Pass', premium: 'the Premium Pass', event: 'the weekly event', rank: 'climbing the ranks', vip: 'InkSpark VIP', chest: 'chests (opened with earned keys)' }[l.x]); open({ season: 'pass', premium: 'pass', event: 'event', rank: 'ranks', vip: 'shop', chest: 'chest' }[l.x]); return; }
         var c = K.k(l.p); if (!K.spend(c)) { K.toast('You need ' + K.fmt(c - K.coins()) + ' more.'); K.beep(200, 0.1); return; }
         D.lk.own.push(l.id); D.lk.eq[l.k] = l.id; save(); applyLooks(); K.changed(); K.beep(880, 0.1); K.toast('Unlocked ' + l.n + '!'); open('locker');
@@ -2144,8 +2162,9 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
     if (out.rankUp != null) lines.push(['New rank: ' + rankName(out.rankUp) + '! Your reward is waiting.', 'rgba(255,210,63,.25)', 'ranks']);
     if (out.tierUps > 0) lines.push(['Season tier ' + out.tier + ' reached!' + (passReady() ? ' Rewards to claim.' : ''), 'rgba(52,211,153,.22)', 'pass']);
     out.missions.forEach(function (m) { lines.push(['Mission done: ' + m, 'rgba(74,168,255,.22)', 'miss']); });
+    EXT.result.forEach(function (f) { try { var l = f(out); if (l) lines.splice(out.rankUp != null ? 1 : 0, 0, l); } catch (e) {} });
     var E2 = eventData(); if (out.evPts > 0) lines.push([E2.e.n + ': +' + K.fmt(out.evPts) + ' points (' + K.fmt(E2.d.pts) + ' this week)', 'rgba(255,79,163,.18)', 'event']);
-    lines.slice(0, 4).forEach(function (l) { var n = E('button', 'ipc-new', esc(l[0])); n.type = 'button'; n.style.cssText += ';all:unset;box-sizing:border-box;display:block;width:100%;cursor:pointer;margin-top:6px;padding:8px 10px;border-radius:12px;font:800 13px/1.3 var(--body,system-ui);text-align:center;background:' + l[1]; n.addEventListener('click', function (e) { e.stopPropagation(); open(l[2]); }); wrap.appendChild(n); });
+    lines.slice(0, 4).forEach(function (l) { if (l[3]) { wrap.appendChild(l[3]()); return; } var n = E('button', 'ipc-new', esc(l[0])); n.type = 'button'; n.style.cssText += ';all:unset;box-sizing:border-box;display:block;width:100%;cursor:pointer;margin-top:6px;padding:8px 10px;border-radius:12px;font:800 13px/1.3 var(--body,system-ui);text-align:center;background:' + l[1]; n.addEventListener('click', function (e) { e.stopPropagation(); open(l[2]); }); wrap.appendChild(n); });
     box.appendChild(wrap);
     if (out.rankUp != null) setTimeout(function () { celebrate('rank'); }, 250);
     else if (out.newBest) setTimeout(function () { celebrate('best'); }, 250);
@@ -2169,6 +2188,7 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
       K = IP._kit; KEY = 'inkclimb.' + K.cfg().game; load(); products(); ready = true;
       D.keyDay = D.keyDay || (K.streakLast() === K.today() ? K.today() : '');   // a login already claimed today before keys existed doesn't count twice
       IP.onChange(checkLoginKey);
+      EXT.init.forEach(function (f) { try { f(); } catch (e) {} });
       setTimeout(applyLooks, 0);
     } catch (e) { ready = false; }
     return r;
@@ -2207,7 +2227,462 @@ html, body { margin: 0; padding: 0; background: #5aa860; overscroll-behavior: no
     celebrate: function (k) { if (D) celebrate(k); },
     ready: function () { return anyReady(); },
     _data: function () { return D; },
-    _season: seasonData, _missions: missions, _event: eventData, _tierReward: tierReward, _par: par, _looks: LOOKS
+    _season: seasonData, _missions: missions, _event: eventData, _tierReward: tierReward, _par: par, _looks: LOOKS,
+    // For add-on events (money/inkfest.js). Not a public API.
+    _ext: { EXT: EXT, LOOKS: LOOKS, lookDef: lookDef, lookName: lookName, owns: owns, grantLook: grantLook, pay: pay, rewardText: rewardText, open: open,
+      celebrate: function (k) { if (D) celebrate(k); }, burst: burst, P: P, tapFx: tapFx, giveKeys: giveKeys, save: save, applyLooks: applyLooks, addCss: addCss,
+      note: note, sec: sec, topList: topList, dayNum: dayNum, par: par, avgCoins: avgCoins, niceGoal: niceGoal, boosterIds: boosterIds,
+      kit: function () { return K; }, data: function () { return D; }, ready: function () { return ready; }, fx: function () { if (!fxx) fxSetup(); return !!fxx; } }
+  };
+})();
+
+</script>
+<script id="ink-fest">
+/* InkFest: limited-time holiday events for every InkSpark Studio game. This one is the Holiday Festival (Christmas 2026).
+ * Inlined into each game page by money/inline.js (as <script id="ink-fest">, right after InkClimb). It plugs into InkClimb's
+ * extension points (a Holiday tab and menu banner, run-end hook, result lines, new effects and Locker looks), so games need no changes.
+ *
+ * Dates (the player's local time): Wed Dec 16 2026 through Sun Jan 3 2027. The tab stays 14 more days so players can
+ * look at their tree and swap leftover cookies for coins; then it hides. Everything earned stays in the Locker for good.
+ *
+ * What players get:
+ *   - Cookies: holiday points (not called snowflakes, because Snowball Roll's own currency is Snowflakes) earned from every run (double on Dec 24 and 25), 2 daily Holiday Wishes, gifts and the chest.
+ *     EARN-ONLY: never sold for real money, no product, deal, pass or VIP perk gives cookies.
+ *   - 12 Gifts of Christmas: one gift a day you play (12 of the 19 event days, so missing days is fine).
+ *   - Cookie Trail: 10 rewards for cookies earned in total (spending doesn't move you back).
+ *   - Ornament collection: 12 ornaments on your tree. Every one can be bought in the Workshop for cookies,
+ *     so the chest is a shortcut, never the only way. A full tree gives the Northern Lights theme and Tree Topper title.
+ *   - Holiday Workshop: visible items for cookies, and two holiday looks for coins (no random rewards).
+ *   - Holiday Chest: opens only with keys (earned, never sold, as in InkClimb). Odds are shown.
+ *   - Christmas gift: a free present you can open Dec 24 to Dec 26.
+ *   - Holiday Locker looks: 5 themes, 4 frames, 3 tap effects, 3 celebrations, 7 titles; in arcade games also
+ *     Santa Hat, Reindeer Antlers, Candy Cane trail and Tinsel trail for your character.
+ * No real-money items. Test mode (or a non-live preview page) can set the date with localStorage 'inkfest-now' (YYYY-MM-DD).
+ */
+(function () {
+  if (window.InkFest || !window.InkClimb || !InkClimb._ext) return;
+  var X = InkClimb._ext, EXT = X.EXT, K = null, F = null, KEY = '', DAY = 86400000;
+  var EV = { id: 'xmas2026', name: 'Holiday Festival', start: new Date(2026, 11, 16), end: new Date(2027, 0, 4), wrapDays: 14,
+    xmasEve: new Date(2026, 11, 24), giftEnd: new Date(2026, 11, 27), dblEnd: new Date(2026, 11, 26), xmas: new Date(2026, 11, 25) };
+
+  /* ---------- time ---------- */
+  function now() {
+    try {
+      var o = localStorage.getItem('inkfest-now');
+      if (o && K && (K.testMode() || (K.mode === 'web' && !/inksparkstudio\.com$/.test(location.hostname)))) {
+        var p = o.split('-'); if (p.length === 3) { var d = new Date(+p[0], +p[1] - 1, +p[2], 12); if (!isNaN(d)) return d.getTime(); }
+      }
+    } catch (e) {}
+    return Date.now();
+  }
+  function dayKey(t) { var d = new Date(t || now()); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
+  function live() { var t = now(); return t >= EV.start.getTime() && t < EV.end.getTime(); }
+  function wrapUp() { var t = now(); return t >= EV.end.getTime() && t < EV.end.getTime() + EV.wrapDays*DAY; }
+  function visible() { return live() || wrapUp(); }
+  function dbl() { var t = now(); return t >= EV.xmasEve.getTime() && t < EV.dblEnd.getTime(); }
+  function giftOpen() { var t = now(); return t >= EV.xmasEve.getTime() && t < EV.giftEnd.getTime(); }
+  function daysTo(d) { return Math.ceil((d.getTime() - now())/DAY); }
+  function leftTxt() {
+    var ms = Math.max(0, EV.end.getTime() - now()), d = Math.floor(ms/DAY), h = Math.floor(ms % DAY/3600000);
+    return d > 0 ? d + 'd ' + h + 'h' : h + 'h ' + Math.floor(ms % 3600000/60000) + 'm';
+  }
+  function countdown() {
+    var t = now();
+    if (t < EV.xmasEve.getTime()) { var n = daysTo(EV.xmas); return n + ' day' + (n === 1 ? '' : 's') + ' to Christmas'; }
+    if (t < EV.giftEnd.getTime()) return t < EV.xmas.getTime() ? 'Merry Christmas Eve!' : 'Merry Christmas!';
+    return 'Ends in ' + leftTxt();
+  }
+
+  /* ---------- holiday looks (added to the InkClimb Locker; x: 'xmas' = from the Holiday Festival) ---------- */
+  var NEW_LOOKS = [
+    { id: 'th:xcandy', k: 'theme', n: 'Candy Cane', x: 'xmas', f: 'sepia(.25) saturate(1.8) hue-rotate(-25deg) contrast(1.1)' },
+    { id: 'th:xever', k: 'theme', n: 'Evergreen', x: 'xmas', f: 'sepia(.3) hue-rotate(70deg) saturate(1.4)' },
+    { id: 'th:xnight', k: 'theme', n: 'Silent Night', x: 'xmas', f: 'brightness(.82) hue-rotate(195deg) saturate(1.2) contrast(1.15)' },
+    { id: 'th:xginger', k: 'theme', n: 'Gingerbread', x: 'xmas', f: 'sepia(.7) saturate(1.5) hue-rotate(-8deg) brightness(.98)' },
+    { id: 'th:xaurora', k: 'theme', n: 'Northern Lights', x: 'xmas', f: 'hue-rotate(140deg) saturate(1.7) contrast(1.1) brightness(1.05)' },
+    { id: 'fr:xsnow', k: 'frame', n: 'Let It Snow', x: 'xmas', css: 'background-image:radial-gradient(2px 2px at 20px 30px,#fff,transparent),radial-gradient(2px 2px at 90px 140px,#fff,transparent),radial-gradient(3px 3px at 160px 60px,rgba(255,255,255,.9),transparent),radial-gradient(2px 2px at 60px 190px,#dff3ff,transparent),radial-gradient(3px 3px at 130px 110px,#fff,transparent);background-size:200px 200px;animation:ifSnow 9s linear infinite;box-shadow:inset 0 0 40px rgba(200,235,255,.35)' },
+    { id: 'fr:xlights', k: 'frame', n: 'Christmas Lights', x: 'xmas', css: 'background:radial-gradient(circle,#ff4a4a 0 4px,transparent 5px) 0 0/28px 16px repeat-x,radial-gradient(circle,#3ddc6a 0 4px,transparent 5px) 14px 0/28px 16px repeat-x,radial-gradient(circle,#ffd23f 0 4px,transparent 5px) 0 100%/28px 16px repeat-x,radial-gradient(circle,#4aa8ff 0 4px,transparent 5px) 14px 100%/28px 16px repeat-x,radial-gradient(circle,#ff4fa3 0 4px,transparent 5px) 0 0/16px 28px repeat-y,radial-gradient(circle,#ffd23f 0 4px,transparent 5px) 100% 14px/16px 28px repeat-y;box-shadow:inset 0 0 30px rgba(255,210,63,.25);animation:ipcHue 6s linear infinite' },
+    { id: 'fr:xcane', k: 'frame', n: 'Candy Cane', x: 'xmas', css: 'box-sizing:border-box;border:7px solid transparent;border-image:repeating-linear-gradient(45deg,#e8323c 0 10px,#fff 10px 20px) 7' },
+    { id: 'fr:xstar', k: 'frame', n: 'Christmas Star', x: 'xmas', css: 'box-shadow:inset 0 0 0 3px #ffd23f,inset 0 0 0 6px rgba(255,255,255,.5),inset 0 0 60px rgba(255,210,63,.5);animation:ipcPulse 1.8s ease-in-out infinite' },
+    { id: 'tp:xflake', k: 'tap', n: 'Snowflake', x: 'xmas' },
+    { id: 'tp:xbell', k: 'tap', n: 'Jingle Bells', x: 'xmas' },
+    { id: 'tp:xgift', k: 'tap', n: 'Gift Pop', x: 'xmas' },
+    { id: 'ce:xsnow', k: 'cele', n: 'Snowstorm', x: 'xmas' },
+    { id: 'ce:xgifts', k: 'cele', n: 'Present Burst', x: 'xmas' },
+    { id: 'ce:xmorning', k: 'cele', n: 'Christmas Morning', x: 'xmas' },
+    { id: 'ti:xangel', k: 'title', n: 'Snow Angel', x: 'xmas' },
+    { id: 'ti:xelf', k: 'title', n: 'Elf on Duty', x: 'xmas' },
+    { id: 'ti:xnice', k: 'title', n: 'Nice List', x: 'xmas' },
+    { id: 'ti:xhelper', k: 'title', n: 'Santa\'s Helper', x: 'xmas' },
+    { id: 'ti:xtop', k: 'title', n: 'Tree Topper', x: 'xmas' },
+    { id: 'ti:xlegend', k: 'title', n: 'Winter Legend', x: 'xmas' },
+    { id: 'ti:xjolly', k: 'title', n: 'Jolly Champion', x: 'xmas' }
+  ];
+  NEW_LOOKS.forEach(function (l) { if (!X.lookDef(l.id)) X.LOOKS.push(l); });
+  EXT.src.xmas = { label: 'Holiday event', from: 'the Holiday Festival (Dec 16 to Jan 3)', tab: 'xmas' };
+
+  /* ---------- ornaments ---------- */
+  var ORN = [
+    ['santa', 'Santa', '#e8323c', '🎅'], ['snowman', 'Snowman', '#bfe8ff', '⛄'], ['bell', 'Silver Bell', '#c9d3e0', '🔔'],
+    ['star', 'Gold Star', '#ffd23f', '⭐'], ['present', 'Present', '#4aa8ff', '🎁'], ['reindeer', 'Reindeer', '#c58a52', '🦌'],
+    ['flake', 'Ice Flake', '#9fe2ff', '❄️'], ['angel', 'Angel', '#fff3a0', '👼'], ['stocking', 'Stocking', '#d0243a', '🧦'],
+    ['ginger', 'Gingerbread', '#c07a3a', '🍪'], ['candle', 'Candle', '#ffb03a', '🕯️'], ['candy', 'Candy', '#ff6bb5', '🍬']
+  ];
+  function ornDef(id) { for (var i = 0; i < ORN.length; i++) if (ORN[i][0] === id) return ORN[i]; return null; }
+  function hasOrn(id) { return F.orn.indexOf(id) >= 0; }
+  function missingOrn() { return ORN.filter(function (o) { return !hasOrn(o[0]); }); }
+
+  /* ---------- rewards ---------- */
+  // { c: coins, b: boosters, it: looks, fl: cookies, keys, orn: 'id' or 'any' }
+  var DOORS = [
+    { fl: 20, it: ['fr:xsnow'] }, { c: 150, fl: 10 }, { orn: 'bell', fl: 10 }, { b: { shield: 1, rush: 1 }, fl: 15 },
+    { it: ['tp:xflake'], fl: 15 }, { keys: 1, c: 200 }, { orn: 'snowman', fl: 15 }, { it: ['th:xcandy'], fl: 20 },
+    { b: { life: 2 }, c: 250 }, { orn: 'angel', fl: 20 }, { it: ['ti:xelf', 'ce:xsnow'], fl: 25 },
+    { it: ['g:hat:santa', 'fr:xstar', 'ti:xhelper'], keys: 2, c: 500, big: true }
+  ];
+  var TRAIL = [
+    [25, { c: 100 }], [60, { it: ['tp:xgift'] }], [100, { orn: 'star', c: 150 }], [150, { b: { shield: 2 } }], [220, { it: ['g:trail:candycane'], c: 100 }],
+    [300, { keys: 1, c: 300 }], [400, { orn: 'reindeer', it: ['ti:xnice'] }], [520, { it: ['ce:xgifts'], b: { rush: 2 } }], [660, { orn: 'present', c: 500 }],
+    [800, { it: ['th:xever', 'ti:xlegend'], keys: 2, c: 800, big: true }]
+  ];
+  var GIFT = { c: 500, fl: 50, keys: 2, it: ['ce:xmorning', 'ti:xjolly'] };
+  var TREE_PRIZE = { c: 1000, it: ['th:xaurora', 'ti:xtop'] };
+  var SHOP = [   // Holiday Workshop. f: cookies, c: coins (before the game's economy factor). All visible, fixed items.
+    { it: 'g:hat:antlers', f: 120 }, { it: 'g:trail:tinsel', f: 150 }, { it: 'th:xnight', f: 140 }, { it: 'fr:xlights', f: 160 },
+    { it: 'fr:xcane', f: 110 }, { it: 'ti:xangel', f: 60 }, { it: 'th:xginger', c: 900 }, { it: 'tp:xbell', c: 700 },
+    { b: { shield: 1, rush: 1 }, f: 40, id: 'boost' }
+  ];
+  var ORN_PRICE = 45, SWAP = 3;
+  var CHEST = { keys: 2, odds: [['fl', 45, 'Cookies (30 to 60)'], ['orn', 30, 'An ornament you don\'t have'], ['look', 15, 'A holiday look you don\'t own'], ['coins', 10, 'Coins (200 to 400)']] };
+
+  function hostHas(id) { return id.indexOf('g:') !== 0 || !!X.lookName(id); }
+  function rText(r) {
+    var parts = [], extra = 0;
+    if (r.fl) parts.push(r.fl + ' cookies');
+    if (r.orn) parts.push(r.orn === 'any' ? 'an ornament' : ornDef(r.orn)[1] + ' ornament');
+    (r.it || []).forEach(function (id) { if (hostHas(id)) parts.push(X.lookName(id)); else extra += 250; });
+    if (r.c || extra) parts.push(K.fmt(K.k((r.c || 0) + extra)) + ' ' + K.cfg().currency.name.toLowerCase());
+    if (r.b) parts.push(K.itemsText(r.b));
+    if (r.keys) parts.push(r.keys + ' key' + (r.keys > 1 ? 's' : ''));
+    return parts.join(' + ');
+  }
+  function addFlakes(n) { if (!n) return 0; F.fl += n; F.earned += n; return n; }
+  function giveOrn(id) {
+    if (id === 'any') { var m = missingOrn(); if (!m.length) return null; id = m[Math.floor(Math.random()*m.length)][0]; }
+    if (!ornDef(id)) return null;
+    if (hasOrn(id)) { addFlakes(ORN_PRICE); return ORN_PRICE + ' cookies (you had the ' + ornDef(id)[1] + ')'; }
+    F.orn.push(id); return ornDef(id)[1] + ' ornament';
+  }
+  function payF(r) {
+    var got = [];
+    if (r.fl) got.push('+' + addFlakes(r.fl) + ' cookies');
+    if (r.orn) { var o = giveOrn(r.orn); if (o) got.push(o); else addFlakes(ORN_PRICE), got.push('+' + ORN_PRICE + ' cookies'); }
+    save();
+    var base = { c: r.c, b: r.b, it: r.it };
+    if (r.c || r.b || (r.it && r.it.length)) got.push(X.pay(base));
+    if (r.keys) X.giveKeys(r.keys);
+    if (r.keys) got.push('+' + r.keys + ' key' + (r.keys > 1 ? 's' : ''));
+    K.changed();
+    return got.filter(Boolean).join(', ');
+  }
+
+  /* ---------- holiday wishes (2 small daily goals) ---------- */
+  function wishes() {
+    var dk = dayKey();
+    if (!F.w || F.w.d !== dk) {
+      var p = X.par() || 100, h = 0; for (var i = 0; i < dk.length; i++) h = (h*31 + dk.charCodeAt(i)) | 0;
+      var types = ['score1', 'coins', 'time1'], t2 = types[Math.abs(h) % 3], g2 = t2 === 'score1' ? X.niceGoal(p*0.6) : t2 === 'coins' ? X.niceGoal(X.avgCoins()*3) : 45;
+      F.w = { d: dk, list: [{ t: 'runs', g: 3, v: 0, fl: 15 }, { t: t2, g: g2, v: 0, fl: 25 }] };
+    }
+    return F.w.list;
+  }
+  function wishText(m) {
+    var f = K.fmt(m.g);
+    return { runs: 'Play ' + f + ' runs', score1: 'Score ' + f + ' in one run', coins: 'Collect ' + f + ' ' + K.cfg().currency.name.toLowerCase() + ' in total', time1: 'Last ' + f + ' seconds in one run' }[m.t];
+  }
+
+  /* ---------- what's ready ---------- */
+  function doorReady() { return live() && F.doors < DOORS.length && F.doorDay !== dayKey(); }
+  function trailReady() { var n = 0; TRAIL.forEach(function (s, i) { if (F.earned >= s[0] && F.tr.indexOf(i) < 0) n++; }); return n; }
+  function wishReady() { return live() ? wishes().filter(function (m) { return m.v >= m.g && !m.got; }).length : 0; }
+  function giftReady() { return giftOpen() && !F.gift; }
+  function treeReady() { return !missingOrn().length && !F.tree; }
+  function readyCount() { return (doorReady() ? 1 : 0) + trailReady() + wishReady() + (giftReady() ? 1 : 0) + (treeReady() ? 1 : 0) + (wrapUp() && F.fl > 0 ? 1 : 0); }
+
+  /* ---------- save ---------- */
+  function load() {
+    var def = { ev: EV.id, fl: 0, earned: 0, doors: 0, doorDay: '', tr: [], orn: [], gift: false, tree: false, w: null, runs: 0, chests: 0, swapped: 0 };
+    try { F = Object.assign(def, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { F = def; }
+    if (F.ev !== EV.id) F = def;
+  }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(F)); } catch (e) {} }
+
+  /* ---------- runs ---------- */
+  var lastGain = null;
+  function onRun(run) {
+    lastGain = null;
+    if (!live()) return;
+    var p = X.par(), n = 2 + (p ? Math.round(6*Math.min(3, run.s/p)) : (run.s > 0 ? 4 : 0)) + Math.min(6, Math.floor(run.t/20));
+    n = Math.min(26, n)*(dbl() ? 2 : 1);
+    addFlakes(n); F.runs++;
+    var done = [];
+    wishes().forEach(function (m) {
+      if (m.v >= m.g) return;
+      if (m.t === 'runs') m.v += 1; else if (m.t === 'coins') m.v += run.c; else if (m.t === 'score1') m.v = Math.max(m.v, run.s); else m.v = Math.max(m.v, Math.round(run.t));
+      if (m.v >= m.g) { m.v = m.g; done.push(wishText(m)); }
+    });
+    save();
+    lastGain = { n: n, dbl: dbl(), wishes: done };
+  }
+  EXT.runEnd.push(function (run) { if (F) onRun(run); });
+  EXT.result.push(function () {
+    if (!lastGain) return null;
+    var g = lastGain, txt = '\uD83C\uDF6A +' + g.n + ' cookies' + (g.dbl ? ' (Christmas double!)' : '') + (g.wishes.length ? ' · Wish done: ' + g.wishes[0] : '') + (doorReady() ? ' · Today\'s gift is waiting' : '');
+    return [txt, 'linear-gradient(90deg,rgba(232,50,60,.35),rgba(47,168,79,.35))', 'xmas'];
+  });
+
+  /* ---------- effects ---------- */
+  function drawFlake(c, p) {
+    var s = p.sz*1.6; c.lineWidth = Math.max(1, p.sz*0.4); c.beginPath();
+    for (var i = 0; i < 3; i++) { var a = i*Math.PI/3 + p.t*1.5; c.moveTo(p.x - Math.cos(a)*s, p.y - Math.sin(a)*s); c.lineTo(p.x + Math.cos(a)*s, p.y + Math.sin(a)*s); }
+    c.stroke();
+  }
+  function drawGift(c, p) {
+    var s = p.sz*1.5; c.save(); c.translate(p.x, p.y); c.rotate((p.rot || 0) + p.t*3);
+    c.fillRect(-s, -s, 2*s, 2*s); c.fillStyle = p.rib || '#ffd23f'; c.fillRect(-s*0.22, -s, s*0.44, 2*s); c.fillRect(-s, -s*0.22, 2*s, s*0.44); c.restore();
+  }
+  function drawBell(c, p) {
+    var s = p.sz*1.4; c.beginPath(); c.moveTo(p.x - s, p.y + s*0.8); c.quadraticCurveTo(p.x - s*0.9, p.y - s, p.x, p.y - s*1.1);
+    c.quadraticCurveTo(p.x + s*0.9, p.y - s, p.x + s, p.y + s*0.8); c.closePath(); c.fill(); c.beginPath(); c.arc(p.x, p.y + s, s*0.3, 0, 7); c.fill();
+  }
+  EXT.draw.flake = drawFlake; EXT.draw.gift = drawGift; EXT.draw.bell = drawBell;
+  var GCOL = ['#e8323c', '#2fa84f', '#4aa8ff', '#ffd23f', '#ff6bb5'];
+  function gifts(x, y, n, spd, g) { for (var i = 0; i < n; i++) { var a = -Math.PI/2 + (Math.random() - 0.5)*2.2, s = spd*(0.4 + Math.random()*0.6); X.P({ x: x, y: y, vx: Math.cos(a)*s, vy: Math.sin(a)*s, g: g, life: 1.4, kind: 'gift', col: GCOL[i % 5], rib: i % 5 === 3 ? '#e8323c' : '#ffd23f', sz: 3 + Math.random()*2.5, rot: Math.random()*6 }); } }
+  EXT.tap['tp:xflake'] = function (x, y) { X.burst(x, y, 8, ['#ffffff', '#cfefff', '#9fe2ff'], 120, 0.7, 'flake', 40); };
+  EXT.tap['tp:xbell'] = function (x, y) { X.burst(x, y, 5, ['#ffd23f', '#ffe98a'], 110, 0.6, 'bell', 160); X.P({ x: x, y: y, kind: 'ring', sz: 3, grow: 60, life: 0.4, col: 'rgba(255,210,63,.9)' }); if (K) K.beep(1568, 0.05); };
+  EXT.tap['tp:xgift'] = function (x, y) { gifts(x, y, 4, 220, 520); };
+  EXT.cele['ce:xsnow'] = function (W, H, n, big) { for (var i = 0; i < 110*n*big; i++) X.P({ x: Math.random()*W, y: -20 - Math.random()*H*0.7, vx: (Math.random() - 0.5)*50, vy: 90 + Math.random()*140, life: 2.8, col: i % 3 ? '#ffffff' : '#bfe8ff', kind: 'flake', sz: 2 + Math.random()*3 }); };
+  EXT.cele['ce:xgifts'] = function (W, H, n, big) { for (var j = 0; j < 3; j++) (function (k) { setTimeout(function () { gifts(W*(0.25 + 0.25*k), H*0.95, Math.round(16*n*big), 900, 900); }, k*180); })(j); };
+  EXT.cele['ce:xmorning'] = function (W, H, n, big) {
+    gifts(W/2, H*0.9, Math.round(26*n*big), 950, 900);
+    for (var i = 0; i < 90*n*big; i++) X.P({ x: W/2 + (Math.random() - 0.5)*W*0.4, y: H*0.35, vx: (Math.random() - 0.5)*700, vy: -200 - Math.random()*450, g: 650, life: 2.2, col: ['#e8323c', '#2fa84f', '#ffffff', '#ffd23f'][i % 4], kind: i % 4 === 2 ? 'flake' : 'rect', sz: 3 + Math.random()*3, rot: Math.random()*6 });
+  };
+
+  /* ---------- look ---------- */
+  var css = '@keyframes ifSnow{from{background-position:0 0,0 0,0 0,0 0,0 0}to{background-position:40px 200px,-30px 200px,20px 200px,-10px 200px,30px 200px}}' +
+    '.if-ban{all:unset;box-sizing:border-box;cursor:pointer;position:relative;display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:14px;background:linear-gradient(100deg,#b3122a,#e8323c 40%,#1f8a3f);box-shadow:inset 0 -3px 0 rgba(0,0,0,.25);font:800 13px var(--body,system-ui);color:#fff;overflow:hidden}' +
+    '.if-ban small{display:block;font:700 11px var(--body,system-ui);opacity:.9}.if-ban .if-fl{margin-left:auto;background:rgba(255,255,255,.2);padding:3px 8px;border-radius:999px;font:800 12px var(--body,system-ui);white-space:nowrap}' +
+    '.if-ban .ip-dot{top:-2px;right:-2px}.if-ban:before{content:"";position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(2px 2px at 20px 10px,#fff,transparent),radial-gradient(2px 2px at 70px 30px,#fff,transparent),radial-gradient(2px 2px at 140px 15px,#fff,transparent),radial-gradient(2px 2px at 220px 34px,#fff,transparent);opacity:.7}' +
+    '.if-hero{border-radius:16px;padding:12px;background:linear-gradient(135deg,rgba(232,50,60,.45),rgba(31,138,63,.4));border:2px solid rgba(255,255,255,.2);margin-bottom:8px}' +
+    '.if-hero b{font:700 22px/1.05 var(--display,var(--body,system-ui));display:block;margin-bottom:3px}' +
+    '.if-cal{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-bottom:8px}' +
+    '.if-door{all:unset;box-sizing:border-box;cursor:pointer;border-radius:12px;min-height:64px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font:800 18px var(--body,system-ui);background:repeating-linear-gradient(45deg,#c81d32 0 8px,#e8323c 8px 16px);border:2px solid rgba(255,255,255,.25);position:relative;text-align:center}' +
+    '.if-door small{font:700 9px/1.15 var(--body,system-ui);opacity:.95;padding:0 2px}.if-door.open{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12);font-size:14px}.if-door.now{border-color:#ffd23f;box-shadow:0 0 0 2px #ffd23f;animation:ipcPulse 1.2s ease-in-out infinite}.if-door.big{background:repeating-linear-gradient(45deg,#1f8a3f 0 8px,#2fa84f 8px 16px)}.if-door.lk{opacity:.7}' +
+    '.if-tree{position:relative;margin:0 auto 6px;width:100%;max-width:300px}' +
+    '.if-orn{all:unset;box-sizing:border-box;cursor:pointer;position:absolute;width:13%;aspect-ratio:1;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:17px;transform:translate(-50%,-50%);box-shadow:inset -3px -4px 0 rgba(0,0,0,.2),0 2px 4px rgba(0,0,0,.35)}' +
+    '.if-orn.no{background:rgba(0,0,0,.35)!important;border:2px dashed rgba(255,255,255,.45);box-shadow:none;font:800 13px var(--body,system-ui);color:rgba(255,255,255,.7)}' +
+    '.if-og{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}';
+  var cssDone = false;
+  function addCss() { X.addCss(); if (cssDone) return; cssDone = true; var s = document.createElement('style'); s.id = 'ink-fest-css'; s.textContent = css; (document.head || document.documentElement).appendChild(s); }
+  function E(tag, cls, html) { return K.el(tag, cls, html); }
+  function esc(s) { return K.esc(s); }
+  var FLAKE = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" style="vertical-align:-2px"><circle cx="12" cy="12" r="10" fill="#d8954c"/><circle cx="12" cy="12" r="10" fill="none" stroke="#a8692e" stroke-width="1.6"/><circle cx="8" cy="9" r="1.6" fill="#4a2a14"/><circle cx="15" cy="8" r="1.4" fill="#4a2a14"/><circle cx="13" cy="14" r="1.7" fill="#4a2a14"/><circle cx="8" cy="15" r="1.3" fill="#4a2a14"/><circle cx="16.5" cy="15.5" r="1.2" fill="#4a2a14"/></svg>';
+
+  /* ---------- menu banner + tab ---------- */
+  EXT.banner.push(function (box) {
+    if (!F || !visible()) return;
+    addCss();
+    var b = E('button', 'if-ban', '<span style="font-size:20px">🎄</span><span>' + (live() ? 'Holiday Festival' : 'Holiday Festival is over') + '<small>' + esc(live() ? countdown() : 'Swap leftover cookies for ' + K.cfg().currency.name.toLowerCase()) + '</small></span><span class="if-fl">' + FLAKE + ' ' + K.fmt(F.fl) + '</span>');
+    b.type = 'button'; if (readyCount()) b.appendChild(E('span', 'ip-dot'));
+    b.addEventListener('click', function (e) { e.stopPropagation(); X.open('xmas'); });
+    box.appendChild(b);
+  });
+  EXT.tabs.push({ id: 'xmas', label: 'Holiday', title: 'Holiday Festival', chip: 'Holiday', icon: 'gift', col: '#e8323c',
+    show: function () { return !!F && visible(); }, ready: function () { return F ? readyCount() : 0; }, render: function (body) { addCss(); render(body); } });
+
+  var sub = 'gifts';
+  function render(body) {
+    var hero = E('div', 'if-hero', '<b>🎄 ' + esc(EV.name) + '</b>' +
+      (live() ? 'Play any run to earn cookies. Spend them in the Workshop, fill your tree, and claim gifts.' : 'The festival has ended. Everything you earned stays in your Locker.') +
+      '<br><span style="font-size:18px">' + FLAKE + ' ' + K.fmt(F.fl) + '</span> cookies' +
+      '<span class="ipc-time" style="margin-left:6px">' + esc(live() ? countdown() + (dbl() ? ' · double cookies today' : '') : 'Dec 16 to Jan 3') + '</span>');
+    body.appendChild(hero);
+    if (!live()) { wrapTab(body); return; }
+    var tabs = E('div', 'ip-tabs'); tabs.style.gridTemplateColumns = 'repeat(5,1fr)';
+    var dots = { gifts: (doorReady() ? 1 : 0) + wishReady() + (giftReady() ? 1 : 0), trail: trailReady(), tree: treeReady() ? 1 : 0 };
+    [['gifts', 'Gifts'], ['trail', 'Trail'], ['tree', 'Tree'], ['shop', 'Workshop'], ['chest', 'Chest']].forEach(function (t) {
+      var b = E('button', 'ip-tab', esc(t[1])); b.type = 'button'; b.style.fontSize = '11px'; b.style.position = 'relative'; b.setAttribute('aria-pressed', String(sub === t[0]));
+      if (dots[t[0]]) b.appendChild(E('span', 'ip-dot'));
+      b.addEventListener('click', function (e) { e.stopPropagation(); sub = t[0]; X.open('xmas'); });
+      tabs.appendChild(b);
+    });
+    body.appendChild(tabs);
+    ({ gifts: giftsTab, trail: trailTab, tree: treeTab, shop: shopTab, chest: chestTab })[sub](body);
+  }
+  function reopen() { X.open('xmas'); }
+  function claimToast(w, big) { K.beep(990, 0.12); K.toast(w); if (big) X.celebrate('rank'); }
+
+  function giftsTab(body) {
+    if (giftOpen()) {
+      X.sec(body, 'Christmas present');
+      var x = E('div', 'ip-row' + (F.gift ? ' ip-off' : '')); x.appendChild(E('div', 'ip-ib', '<span style="font-size:26px">🎁</span>'));
+      x.appendChild(E('div', 'ip-txt', '<div class="ip-name">Merry Christmas!</div><div class="ip-desc">' + esc(rText(GIFT)) + '. Open it Dec 24 to Dec 26.</div>'));
+      x.appendChild(F.gift ? E('div', 'ip-btn ip-q', 'Opened') : K.button('ip-g', 'Open', function () { F.gift = true; var w = payF(GIFT); claimToast(w, true); reopen(); }));
+      body.appendChild(x);
+    }
+    X.sec(body, '12 Gifts of Christmas');
+    X.note(body, 'Open one gift each day you play. ' + (F.doors >= DOORS.length ? 'You opened all 12!' : (doorReady() ? 'Today\'s gift is ready.' : 'Come back tomorrow for the next one.')));
+    var cal = E('div', 'if-cal');
+    DOORS.forEach(function (r, i) {
+      var opened = i < F.doors, isNow = i === F.doors && doorReady();
+      var d = E('button', 'if-door' + (opened ? ' open' : '') + (isNow ? ' now' : '') + (r.big ? ' big' : '') + (!opened && !isNow ? ' lk' : ''),
+        opened ? '✔<small>' + esc(rText(r)) + '</small>' : (i + 1) + '<small>' + (isNow ? 'Open me!' : r.big ? 'Big gift' : 'Gift') + '</small>');
+      d.type = 'button';
+      d.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (isNow) { F.doors++; F.doorDay = dayKey(); var w = payF(r); claimToast('Gift ' + (i + 1) + ': ' + w, r.big); reopen(); }
+        else if (!opened) K.toast('Gift ' + (i + 1) + ': ' + rText(r) + (i === F.doors ? '. Ready tomorrow.' : '.'));
+      });
+      cal.appendChild(d);
+    });
+    body.appendChild(cal);
+    X.sec(body, 'Holiday wishes today');
+    wishes().forEach(function (m) {
+      var x = E('div', 'ip-row' + (m.got ? ' ip-off' : '')); x.appendChild(E('div', 'ip-ib', '<span style="font-size:22px">⭐</span>'));
+      var t = E('div', 'ip-txt', '<div class="ip-name">' + esc(wishText(m)) + '</div><div class="ip-desc">' + m.fl + ' cookies</div>');
+      t.appendChild(E('div', 'ip-bar', '<i style="width:' + Math.round(Math.min(1, m.v/m.g)*100) + '%"></i>')).style.marginTop = '6px';
+      x.appendChild(t);
+      if (m.got) x.appendChild(E('div', 'ip-btn ip-q', 'Done'));
+      else if (m.v >= m.g) x.appendChild(K.button('ip-g', 'Claim', function () { m.got = true; var w = payF({ fl: m.fl }); claimToast(w); reopen(); }));
+      else x.appendChild(E('div', 'ip-cnt', K.fmt(m.v) + '/' + K.fmt(m.g)));
+      body.appendChild(x);
+    });
+    X.note(body, 'Every run gives cookies: more for higher scores and longer runs.' + (dbl() ? ' Today they count double!' : ' Dec 24 and 25 they count double.'));
+  }
+
+  function trailTab(body) {
+    X.note(body, 'Rewards for cookies earned in total. Spending them doesn\'t move you back. You\'ve earned ' + K.fmt(F.earned) + '.');
+    TRAIL.forEach(function (s, i) {
+      var goal = s[0], r = s[1], got = F.tr.indexOf(i) >= 0;
+      var x = E('div', 'ip-row' + (got ? ' ip-off' : ''));
+      x.appendChild(E('div', 'ip-ib', r.big ? '<span style="font-size:24px">🌟</span>' : FLAKE.replace('width="15" height="15"', 'width="24" height="24"')));
+      var t = E('div', 'ip-txt', '<div class="ip-name">' + K.fmt(goal) + ' cookies</div><div class="ip-desc">' + esc(rText(r)) + (r.big ? ' (holiday exclusive)' : '') + '</div>');
+      t.appendChild(E('div', 'ip-bar', '<i style="width:' + Math.round(Math.min(1, F.earned/goal)*100) + '%"></i>')).style.marginTop = '6px';
+      x.appendChild(t);
+      if (got) x.appendChild(E('div', 'ip-btn ip-q', 'Done'));
+      else if (F.earned >= goal) x.appendChild(K.button('ip-g', 'Claim', function () { F.tr.push(i); var w = payF(r); claimToast(w, r.big); reopen(); }));
+      else x.appendChild(E('div', 'ip-btn ip-q', K.icon('lock', '#fff', 13) + K.fmt(goal - F.earned)));
+      body.appendChild(x);
+    });
+  }
+
+  // Ornament spots on the tree, in % of the tree box (left, top).
+  var SPOTS = [[50, 26], [38, 38], [62, 38], [30, 52], [50, 49], [70, 52], [22, 67], [41, 64], [59, 64], [78, 67], [36, 80], [64, 80]];
+  function treeSvg() {
+    return '<svg viewBox="0 0 100 100" width="100%" style="display:block" aria-hidden="true">' +
+      '<rect x="44" y="86" width="12" height="11" rx="2" fill="#7a4a2a"/>' +
+      '<path d="M50 14 L74 42 L64 42 L84 64 L72 64 L92 88 L8 88 L28 64 L16 64 L36 42 L26 42 Z" fill="#1f8a3f" stroke="#156b30" stroke-width="1.5" stroke-linejoin="round"/>' +
+      '<path d="M30 46 Q50 52 70 44 M22 70 Q50 78 80 68" stroke="#ffd23f" stroke-width="1.2" fill="none" stroke-dasharray="2 2"/>' +
+      '<path d="M50 3 l2.6 5.6 6 .7-4.5 4.1 1.3 6-5.4-3.1-5.4 3.1 1.3-6-4.5-4.1 6-.7z" fill="' + (missingOrn().length ? 'rgba(255,255,255,.25)' : '#ffd23f') + '"/></svg>';
+  }
+  function treeTab(body) {
+    var have = ORN.length - missingOrn().length;
+    X.note(body, 'Collect all 12 ornaments to light the star: ' + rText(TREE_PRIZE) + '. You have ' + have + ' of 12.');
+    var tr = E('div', 'if-tree', treeSvg());
+    ORN.forEach(function (o, i) {
+      var own = hasOrn(o[0]), b = E('button', 'if-orn' + (own ? '' : ' no'), own ? o[3] : '?'); b.type = 'button';
+      b.style.left = SPOTS[i][0] + '%'; b.style.top = SPOTS[i][1] + '%'; if (own) b.style.background = o[2];
+      b.setAttribute('aria-label', o[1] + (own ? '' : ' (not found yet)'));
+      b.addEventListener('click', function (e) { e.stopPropagation(); K.toast(own ? o[1] + ' ornament' : o[1] + ': find it in gifts, the trail or the chest, or get it in the Workshop for ' + ORN_PRICE + ' cookies.'); });
+      tr.appendChild(b);
+    });
+    body.appendChild(tr);
+    if (!missingOrn().length) {
+      if (F.tree) X.note(body, 'Your tree is complete. Merry Christmas!');
+      else body.appendChild(K.button('ip-wide ip-g', 'Light the star: ' + esc(rText(TREE_PRIZE)), function () { F.tree = true; save(); var w = payF(TREE_PRIZE); claimToast(w, true); reopen(); }));
+    }
+  }
+
+  function shopTab(body) {
+    X.note(body, 'Everything here is a fixed item you can see. Cookies are earned by playing and can\'t be bought.');
+    X.sec(body, 'Ornaments (' + ORN_PRICE + ' cookies each)');
+    var og = E('div', 'if-og');
+    missingOrn().forEach(function (o) {
+      var b = E('button', 'ipc-look', '<div class="ipc-sw" style="background:' + o[2] + ';font-size:22px">' + o[3] + '</div><span>' + esc(o[1]) + '</span><span class="ipc-pr" style="color:#ffcf8a">' + FLAKE + ' ' + ORN_PRICE + '</span>'); b.type = 'button';
+      b.addEventListener('click', function (e) { e.stopPropagation(); if (F.fl < ORN_PRICE) { K.toast('You need ' + (ORN_PRICE - F.fl) + ' more cookies.'); K.beep(200, 0.1); return; } F.fl -= ORN_PRICE; F.orn.push(o[0]); save(); K.beep(880, 0.1); K.toast('Got the ' + o[1] + ' ornament!'); reopen(); });
+      og.appendChild(b);
+    });
+    if (!missingOrn().length) og.appendChild(E('div', 'ip-note', 'You have every ornament!'));
+    body.appendChild(og);
+    X.sec(body, 'Holiday looks');
+    var g = E('div', 'ipc-grid');
+    SHOP.forEach(function (s) {
+      if (s.it && !hostHas(s.it)) return;   // a character look this game doesn't have
+      var own = s.it ? X.owns(s.it) : false, name = s.it ? X.lookName(s.it) : K.itemsText(s.b), l = s.it ? X.lookDef(s.it) : null;
+      var sw = '<div class="ipc-sw"' + (l && l.k === 'theme' ? ' style="filter:' + l.f + '"' : l && l.k === 'frame' ? ' style="background:#241d4a;' + l.css + '"' : ' style="background:#241d4a"') + '>' +
+        (l && (l.k === 'theme' || l.k === 'frame') ? '' : '<span style="font-size:20px">' + (s.b ? '🎁' : /hat/.test(s.it) ? '🎅' : /trail/.test(s.it) ? '✨' : l && l.k === 'title' ? '🏷️' : '🔔') + '</span>') + '</div>';
+      var price = s.f ? '<span class="ipc-pr" style="color:#ffcf8a">' + FLAKE + ' ' + s.f + '</span>' : '<span class="ipc-pr">' + K.coinIcon(11) + K.fmt(K.k(s.c)) + '</span>';
+      var b = E('button', 'ipc-look' + (own ? '' : ''), sw + '<span>' + esc(name) + '</span>' + (own ? '<span class="ipc-pr" style="color:#fff">Owned</span>' : price)); b.type = 'button';
+      b.addEventListener('click', function (e) {
+        e.stopPropagation(); if (own) { K.toast('You have it. Equip it in the Locker or Customize.'); return; }
+        if (s.f) { if (F.fl < s.f) { K.toast('You need ' + (s.f - F.fl) + ' more cookies.'); K.beep(200, 0.1); return; } F.fl -= s.f; }
+        else { var c = K.k(s.c); if (!K.spend(c)) { K.toast('You need ' + K.fmt(c - K.coins()) + ' more.'); K.beep(200, 0.1); return; } }
+        save();
+        if (s.it) X.grantLook(s.it); else K.giveItems(s.b);
+        X.save(); X.applyLooks(); K.changed(); K.beep(880, 0.1); K.toast('Got it: ' + name); reopen();
+      });
+      g.appendChild(b);
+    });
+    body.appendChild(g);
+  }
+
+  function holidayLookPool() { return SHOP.filter(function (s) { return s.it && hostHas(s.it) && !X.owns(s.it); }).map(function (s) { return s.it; }); }
+  function chestTab(body) {
+    var D = X.data(), keys = D.keys || 0;
+    body.appendChild(E('div', 'ip-row', '<div class="ip-ib"><span style="font-size:26px">🎁</span></div><div class="ip-txt"><div class="ip-name">Holiday Chest</div><div class="ip-desc">' +
+      CHEST.odds.map(function (o) { return esc(o[2]) + ' ' + o[1] + '%'; }).join(' &middot; ') + '</div></div>'));
+    var b = K.button(keys >= CHEST.keys ? 'ip-wide ip-g' : 'ip-wide ip-q', 'Open for ' + CHEST.keys + ' keys (you have ' + keys + ')', function () {
+      var D2 = X.data(); if ((D2.keys || 0) < CHEST.keys) { K.toast('You need ' + (CHEST.keys - (D2.keys || 0)) + ' more key' + (CHEST.keys - (D2.keys || 0) > 1 ? 's' : '') + '.'); K.beep(200, 0.1); return; }
+      D2.keys -= CHEST.keys; X.save();
+      var roll = Math.random()*100, pick = 'coins', acc = 0;
+      for (var i = 0; i < CHEST.odds.length; i++) { acc += CHEST.odds[i][1]; if (roll < acc) { pick = CHEST.odds[i][0]; break; } }
+      var r = {};
+      if (pick === 'orn') { if (missingOrn().length) r.orn = 'any'; else pick = 'fl'; }
+      if (pick === 'look') { var pool = holidayLookPool(); if (pool.length) r.it = [pool[Math.floor(Math.random()*pool.length)]]; else pick = 'fl'; }
+      if (pick === 'fl') r.fl = 30 + Math.floor(Math.random()*7)*5;
+      if (pick === 'coins') r.c = 200 + Math.floor(Math.random()*5)*50;
+      F.chests++; var w = payF(r);
+      K.beep(440, 0.08); setTimeout(function () { K.beep(660, 0.08); }, 120); setTimeout(function () { K.beep(990, 0.18); }, 240);
+      if (pick === 'orn' || pick === 'look') X.celebrate('chest');
+      K.toast('Holiday Chest: ' + w); reopen();
+    });
+    body.appendChild(b);
+    X.note(body, 'Keys can\'t be bought: you earn them by playing (daily login, daily missions, new ranks, the weekly event, gifts and the trail). Holiday chests opened: ' + F.chests + '.');
+    var more = K.button('ip-wide ip-q', 'Regular chests', function () { X.open('chest'); }); more.style.marginTop = '6px'; body.appendChild(more);
+  }
+
+  function wrapTab(body) {
+    X.sec(body, 'Your tree');
+    var tr = E('div', 'if-tree', treeSvg());
+    ORN.forEach(function (o, i) { var own = hasOrn(o[0]), b = E('div', 'if-orn' + (own ? '' : ' no'), own ? o[3] : '?'); b.style.left = SPOTS[i][0] + '%'; b.style.top = SPOTS[i][1] + '%'; if (own) b.style.background = o[2]; tr.appendChild(b); });
+    body.appendChild(tr);
+    if (F.fl > 0) body.appendChild(K.button('ip-wide ip-g', 'Swap ' + K.fmt(F.fl) + ' cookies for ' + K.fmt(K.k(F.fl*SWAP)) + ' ' + esc(K.cfg().currency.name.toLowerCase()), function () {
+      var n = F.fl; F.fl = 0; F.swapped += n; save(); var w = X.pay({ c: n*SWAP }); K.beep(990, 0.12); K.toast(w); reopen();
+    }));
+    else X.note(body, 'Thanks for playing the Holiday Festival!');
+  }
+
+  /* ---------- start ---------- */
+  EXT.init.push(function () {
+    K = X.kit(); KEY = 'inkfest.' + K.cfg().game; load();
+    try { var q = /[?&]festday=(\d{4}-\d{2}-\d{2})/.exec(location.search); if (q && (K.testMode() || (K.mode === 'web' && !/inksparkstudio\.com$/.test(location.hostname)))) localStorage.setItem('inkfest-now', q[1]); } catch (e) {}
+  });
+
+  window.InkFest = {
+    version: 1, event: EV.id,
+    live: function () { return !!K && live(); }, visible: function () { return !!K && visible(); },
+    ready: function () { return F ? readyCount() : 0; },
+    _data: function () { return F; }, _orn: ORN, _doors: DOORS, _trail: TRAIL, _shop: SHOP
   };
 })();
 
@@ -2454,6 +2929,8 @@ function trailBits(x, y, id, vx, vy, k){
   else if (id === "inksplash"){ if (R() < 0.6) FX.parts.push({x: x + (R()-0.5)*12*k, y: y + (R()-0.5)*12*k, vx: vx + (R()-0.5)*30, vy: vy + 40 + R()*40, life: 0.7, t: 0, col: ["#3b2a9e", "#6a4cff", "#ff4fa3"][(R()*3) | 0], kind: "dot", sz: 3 + R()*4}); }
   else if (id === "lightning"){ FX.parts.push({x: x + (R()-0.5)*8*k, y: y + (R()-0.5)*8*k, vx: vx*0.3, vy: vy*0.3, life: 0.35, t: 0, col: R() < 0.5 ? "#cfe9ff" : "#5ac8ff", kind: "dot", sz: 2 + R()*2}); if (R() < 0.25) FX.parts.push({x: x + (R()-0.5)*20*k, y: y + (R()-0.5)*20*k, vx: 0, vy: 0, life: 0.18, t: 0, col: "#ffffff", kind: "star", sz: 6 + R()*4}); }
   else if (id === "snow"){ if (R() < 0.55) FX.parts.push({x: x + (R()-0.5)*18*k, y: y + (R()-0.5)*18*k, vx: vx*0.2 + (R()-0.5)*20, vy: vy*0.2 + 25, life: 1.1, t: 0, col: R() < 0.7 ? "#ffffff" : "#bfe8ff", kind: R() < 0.3 ? "star" : "dot", sz: 2 + R()*2.5}); }
+  else if (id === "candycane"){ const st = (performance.now()/90 | 0) % 2; FX.parts.push({x, y, vx: vx*0.3, vy: vy*0.3, life: 0.55, t: 0, col: st ? "#e8323c" : "#ffffff", kind: "dot", sz: 3.5 + R()}); if (R() < 0.15) FX.parts.push({x: x + (R()-0.5)*14*k, y: y + (R()-0.5)*14*k, vx, vy, life: 0.5, t: 0, col: "#2fa84f", kind: "star", sz: 3}); }
+  else if (id === "tinsel"){ for (let i = 0; i < 2; i++) FX.parts.push({x: x + (R()-0.5)*16*k, y: y + (R()-0.5)*16*k, vx: vx*0.4 + (R()-0.5)*30, vy: vy*0.4 + (R()-0.5)*30, life: 0.6, t: 0, col: ["#ffd23f", "#e0e6f0", "#fff6a8", "#e8323c"][(R()*4) | 0], kind: R() < 0.5 ? "star" : "dot", sz: 2 + R()*2.5}); }
   else if (id === "neonpulse"){ if (R() < 0.45) FX.parts.push({x, y, vx: vx*0.4, vy: vy*0.4, life: 0.6, t: 0, col: (performance.now()/200 | 0) % 2 ? "#4af2ff" : "#ff4fd8", kind: "ring", sz: 3 + R()*4}); }
   else { if (R() < 0.6) FX.parts.push({x: x + (R()-0.5)*12*k, y: y + (R()-0.5)*12*k, vx, vy, life: 0.45, t: 0, col: "rgba(255,255,255,.75)", kind: "dot", sz: 2 + R()*2}); }
 }
@@ -2477,6 +2954,8 @@ function drawHat(c, id, k){
   else if (id === "flame"){ const tt = performance.now()/120; const cols = ["#ff4a2a", "#ff8a2a", "#ffd447"]; for (let j = 0; j < 3; j++){ c.fillStyle = cols[j]; c.beginPath(); c.moveTo(-10*k, 3*k); for (let i = 0; i <= 4; i++){ const x = -10*k + i*5*k, h = (12 - j*3.5 + Math.sin(tt + i*1.7)*2.2)*k; c.lineTo(x - 2.5*k, -h*0.45); c.lineTo(x, -h); } c.lineTo(10*k, 3*k); c.closePath(); c.fill(); } }
   else if (id === "visor"){ c.shadowColor = "#4af2ff"; c.shadowBlur = 10*k; c.fillStyle = "#4af2ff"; rr(c, -11*k, 4*k, 22*k, 5*k, 2.5*k); c.fill(); c.shadowBlur = 0; c.fillStyle = "rgba(255,255,255,.8)"; c.fillRect(-7*k, 5*k, 5*k, 1.4*k); c.fillStyle = "#1d1d26"; c.fillRect(-12*k, 5.5*k, 2*k, 2*k); c.fillRect(10*k, 5.5*k, 2*k, 2*k); }
   else if (id === "frostcrown"){ c.fillStyle = "#bfe8ff"; c.strokeStyle = "#5ac8ff"; c.lineWidth = 1.2*k; c.beginPath(); c.moveTo(-10*k, 3*k); const pk = [-8, -4, 0, 4, 8], hh = [8, 12, 15, 12, 8]; for (let i = 0; i < 5; i++){ c.lineTo((pk[i] - 2)*k, -1*k); c.lineTo(pk[i]*k, -hh[i]*k); c.lineTo((pk[i] + 2)*k, -1*k); } c.lineTo(10*k, 3*k); c.closePath(); c.fill(); c.stroke(); c.fillStyle = "#ffffff"; c.beginPath(); c.arc(0, -4*k, 1.6*k, 0, 7); c.fill(); }
+  else if (id === "santa"){ c.fillStyle = "#e8323c"; c.beginPath(); c.moveTo(-9.5*k, 2*k); c.quadraticCurveTo(-6*k, -12*k, 4*k, -13*k); c.quadraticCurveTo(13*k, -12*k, 14*k, -3*k); c.lineTo(9.5*k, 2*k); c.closePath(); c.fill(); c.fillStyle = "#ffffff"; rr(c, -11*k, -0.5*k, 22*k, 5*k, 2.5*k); c.fill(); c.beginPath(); c.arc(14*k, -3*k, 3.2*k, 0, 7); c.fill(); }
+  else if (id === "antlers"){ c.strokeStyle = "#8a5a32"; c.lineWidth = 2.4*k; c.lineCap = "round"; for (let sd = -1; sd <= 1; sd += 2){ c.beginPath(); c.moveTo(sd*5*k, 2*k); c.lineTo(sd*9*k, -9*k); c.lineTo(sd*14*k, -14*k); c.moveTo(sd*8*k, -6*k); c.lineTo(sd*13*k, -6*k); c.moveTo(sd*10.5*k, -11*k); c.lineTo(sd*9*k, -16*k); c.stroke(); } c.fillStyle = "#e8323c"; c.beginPath(); c.arc(0, 4*k, 2*k, 0, 7); c.fill(); }
   c.restore();
 }
 function drawEyes(c, x, y, k, blink){ c.fillStyle = "#1d1d26"; if (blink){ c.fillRect(x - 5*k, y - 0.6*k, 3.4*k, 1.2*k); c.fillRect(x + 1.6*k, y - 0.6*k, 3.4*k, 1.2*k); return; } c.beginPath(); c.arc(x - 3*k, y, 1.7*k, 0, 7); c.arc(x + 3*k, y, 1.7*k, 0, 7); c.fill(); c.fillStyle = "#fff"; c.beginPath(); c.arc(x - 2.5*k, y - 0.6*k, 0.6*k, 0, 7); c.arc(x + 3.5*k, y - 0.6*k, 0.6*k, 0, 7); c.fill(); }
@@ -2693,6 +3172,8 @@ const CUR = Object.assign({ name: "Coins", one: "Coin", color: "#ffcf3a" }, PLUS
 const curWord = n => (n === 1 ? CUR.one : CUR.name).toLowerCase();
 const CLIMB_LOOKS = { hat: [["inkhorns", "Ink Horns"], ["flame", "Flame Crown"], ["visor", "Neon Visor"], ["frostcrown", "Frost Crown"]],
   trail: [["inksplash", "Ink Splash"], ["lightning", "Lightning"], ["snow", "Snowfall"], ["neonpulse", "Neon Pulse"]] };
+// Holiday Festival rewards (InkFest, Dec 16 2026 to Jan 3 2027): gifts, the snowflake trail and the Workshop give these. Never sold.
+const XMAS_LOOKS = { hat: [["santa", "Santa Hat"], ["antlers", "Reindeer Antlers"]], trail: [["candycane", "Candy Cane"], ["tinsel", "Tinsel"]] };
 (function addLooks(){
   const hats = [{id:"cat", name:"Cat Ears", price:500, lvl:6}, {id:"viking", name:"Viking", price:900, lvl:12}, {id:"diamond", name:"Diamond Crown", price:2000, lvl:25}, {id:"halo", name:"Halo", price:3000, lvl:40},
     {id:"starcap", name:"Star Cap", price:0, excl:"starter"}, {id:"laurel", name:"Golden Laurel", price:0, excl:"streak14"}];
@@ -2700,6 +3181,8 @@ const CLIMB_LOOKS = { hat: [["inkhorns", "Ink Horns"], ["flame", "Flame Crown"],
   // Climb rewards (InkClimb): season pass and rank looks that can't be bought.
   for (const h of CLIMB_LOOKS.hat) hats.push({id: h[0], name: h[1], price: 0, excl: "climb"});
   for (const t of CLIMB_LOOKS.trail) trails.push({id: t[0], name: t[1], price: 0, excl: "climb"});
+  for (const h of XMAS_LOOKS.hat) hats.push({id: h[0], name: h[1], price: 0, excl: "xmas"});
+  for (const t of XMAS_LOOKS.trail) trails.push({id: t[0], name: t[1], price: 0, excl: "xmas"});
   for (const cat of ["color", "shape", "hat", "trail"]) for (const it of G.shop[cat]) if (it.lvl == null && !it.excl){ it.lvl = it.price >= 400 ? 5 : it.price >= 250 ? 3 : 0; }
   if (PLUS.looks !== false){
     for (const h of hats) if (!G.shop.hat.some(i => i.id === h.id)) G.shop.hat.push(h);
@@ -2878,12 +3361,13 @@ function renderShop(){
     const nm = document.createElement("span"); nm.textContent = it.name;
     const pr = document.createElement("span"); pr.className = "price";
     if (on) pr.textContent = "Using"; else if (own) pr.textContent = "Owned";
-    else if (excl){ pr.className = "price lock"; pr.textContent = it.excl === "climb" ? "Climb reward" : IP ? IP.exclusiveLabel(it.excl) : "Special"; }
+    else if (excl){ pr.className = "price lock"; pr.textContent = it.excl === "climb" ? "Climb reward" : it.excl === "xmas" ? "Holiday reward" : IP ? IP.exclusiveLabel(it.excl) : "Special"; }
     else if (lockLv){ pr.className = "price lock"; pr.textContent = "Level " + lockLv; }
     else { const ci = document.createElement("span"); ci.className = "ci"; pr.appendChild(ci); pr.appendChild(document.createTextNode(String(it.price))); }
     b.append(c, nm, pr);
     b.addEventListener("click", () => {
       if (own){ S.eq[cat] = it.id; save(); renderShop(); beep(700, 0.07); return; }
+      if (excl && it.excl === "xmas"){ toast(it.name + ": a Holiday Festival reward (Dec 16 to Jan 3)"); if (window.InkFest && InkFest.visible() && window.InkClimb) InkClimb.open("xmas"); return; }
       if (excl && it.excl === "climb"){ toast(it.name + ": a Season Pass or rank reward"); if (window.InkClimb) InkClimb.open(it.id === "flame" || it.id === "lightning" ? "ranks" : "pass"); return; }
       if (excl){ toast(it.name + ": " + (IP ? IP.exclusiveLabel(it.excl) : "special item")); if (IP && it.excl === "starter") IP.openStore("coins"); else if (IP) IP.openDaily(); return; }
       if (lockLv){ toast("Reach level " + lockLv + " to unlock " + it.name); beep(200, 0.12, "square", 0.04); return; }
@@ -2994,7 +3478,7 @@ if (IP){
     // A good score for this game: where the 4th world starts (Platinum rank). Ranks scale from it.
     let par = 0; for (let sc = 10; sc <= 200000 && !par; sc += sc < 2000 ? 10 : 100) if (Core.worldIndex(sc) >= 3) par = sc;
     const looks = [];
-    for (const cat of ["hat", "trail"]) for (const l of CLIMB_LOOKS[cat]) looks.push({ id: cat + ":" + l[0], name: l[1] + (cat === "hat" ? " hat" : " trail"),
+    for (const cat of ["hat", "trail"]) for (const l of CLIMB_LOOKS[cat].concat(XMAS_LOOKS[cat])) looks.push({ id: cat + ":" + l[0], name: l[1] + (cat === "hat" ? " hat" : " trail"),
       owned: () => S.owned[cat].includes(l[0]), grant: () => { S.owned[cat].push(l[0]); save(); } });
     InkClimb.config({ par: G.climbPar || par || 500, best: S.best, canvas: cv, looks });
   }
